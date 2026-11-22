@@ -1177,3 +1177,62 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   station's node (Guidance.build), the sim's stop index can be a different entry (2 cars, 0.07..0.14 %).
 - **Test:** `tests/junction_obstacle.rs` variant without the flag: maneuver rows 12 vs 11 with it (3,000 commuters
   rarely refuel in 30 min); the sweep is the measurement.
+
+## 51. Traffic flows past wrecks (`wreck_lane_core`, `wreck_side_pass`, `scene_lane_end`, `single_lane_squeeze`, `deadlock_policy`, default on)
+
+- **Date:** 2026-11-22
+- **Request:** "Wrecks shouldn't fully block traffic; if there's four lanes, maybe it cuts off two or three of them."
+  At 100k commuters the network gridlocked (about 12.5k crashes in 3 h, 95 % of the unfinished cars stopped > 5 min).
+- **Audit (CPU, 30k commuters, 07:00, first 10 min, `examples/wreck_flow.rs`):**
+  - Severity mix of 6,222 crash events: 4,450 minor (< 10 km/h), 1,260 moderate, 425 severe, 87 very severe.
+    A scene opens only when a car's own delta-v is >= 10 km/h (disabled), which forces severity >= moderate: minor
+    scrapes never block a lane. Mean block: moderate 14.3 min, severe 43 min, very severe 133 min (clearance kept).
+  - Lane mask (1,406 scenes, sampled 30 s after opening): 1-lane roads 97-100 % closed; 2-lane 11-17 % closed; on
+    3+ lanes a single wreck closed 2 lanes in 20-35 % of scenes (a car astride a line or spun across a lane: the JS
+    blocks every lane its footprint touches, `lane_lo..lane_hi`).
+  - The real problem was flow past the wreck: 0.13 cars / min per partial block. Cars in the closed lane stopped
+    dead at the wreck (nothing told them the lane was closed), and cars in the next lane stopped behind any wreck whose
+    footprint touched their lane. Of the 884 cars stopped > 5 min, 597 waited behind a wreck.
+  - `deadlock_break` never acted on policy cars: the CPU `break_deadlocks` skips FLAG_BRAIN, the GPU jdlFind / jdlApply
+    skip F_POLICY (both: "built-in drivers only", sim.js), and every external / policy car has the flag.
+- **Fixes (each a flag, default on; `SimOpts::js()` / `GpuOptions::js_model()` off):**
+  - `wreck_lane_core`: a wreck blocks a lane only where its footprint reaches in further than a lane-centred car
+    clears (w / 2 - 0.9 m half width - 0.3 m margin = 0.55 m in a 3.5 m lane); its centre lane if none. A car astride
+    the line still closes both lanes (it does physically); a 0.15 m overhang or a spun car's bumpers do not.
+    GPU: `kernels/wreck_flow_emit.wgsl` (contacts + integrate emitWreck); it also fixes the JS packing an off-lane
+    wreck's lane hi 255 into the type bits (the host blocked every lane for it).
+  - `wreck_side_pass`: a wreck is a leader only for a car whose body it overlaps laterally (+ 0.3 m): a car that fits
+    past goes past (`kernels/wreck_flow_leaders.wgsl` MF_SIDE_PASS).
+  - `scene_lane_end`: a lane closed by an active, non-squeeze scene ahead on the edge (<= 250 m) is a lane end 5 m
+    before the scene, side toward the nearest open lane (left first) of the closure (blocks within 60 m): leader -2,
+    obs v2 44 / 45. Cars merge out early, and the existing courtesy pass makes the next lane let them in (zipper).
+    None when every lane is closed. (`MF_SCENE_END`)
+  - `single_lane_squeeze`: a scene closing every lane (any lane count) is squeezed past after
+    `full_squeeze_delay` x [1, 2.5] = 2-5 min (drivers use the shoulder / the other lane, police wave them through),
+    not 15 min; the delay from a hash of the edge and the opening step (both backends, no rng draw). Partial blocks keep
+    the JS schedule (they flow). A tow onto the shoulder is placed behind any wreck already there (1 m apart), never
+    onto it (GPU: TOW_SHOULDER a = the host's position, `kernels/wreck_flow_ops.wgsl`).
+  - `deadlock_policy`: the breaker also acts for policy cars after `deadlock_break` s standing (default now 30 s; JS
+    0 = off, built-in drivers 20 s); a policy car going first sees its conflict / yield blocker 8 m ahead (a body
+    blocker at its real gap, <= 3 m), so a pedal policy creeps through instead of holding at 3 m. GPU:
+    `kernels/wreck_flow_junction.wgsl` (its own stillness test `stuckDL`; `stuckJ`, also box_standstill's, keeps 20 s).
+- **Alternatives rejected:** capping the mask so a lane always stays open (a rule, not physics: the wreck's body would
+  still be there); straightening / pushing wrecks into their lane 30 s after the crash (a visible teleport on camera).
+  The squeeze still uses the JS instant tow to the shoulder (or haul-away where there is none); a gradual tow (a slow
+  slide with contacts, GPU integrate path) is the follow-up flag.
+- **Tests:** `bayenv-sim/tests/wreck_flow.rs` (new fixture world `road4`, a 4-lane one-way motorway):
+  lane-mask width (7 cases; 0.15 m overhang JS 0110 / core 0010, spun across lane 1 JS 0111 / core 0010); zipper past
+  a partial block (JS: 0 / 5 blocked-lane cars past, 51 s standstill; fix: 5 / 5, no standstill, no crash); side pass
+  (lane-2 cars past a wreck 0.15 m into their lane: JS 0 / 3, fix 3 / 3); 1-lane squeeze (JS 900 s, fix 163 s; the car
+  behind gets past within 7 min only with the fix). `bayenv-gpu/tests/wreck_flow.rs`: CPU vs GPU leaders on blocked
+  edges (snapshot + scenes transplanted, 3,000 commuters, every 30 s from 6 to 24 min): with the flags 0 mismatches in
+  93 / 189 / 497 rows on 2- / 3- / 4+-lane edges (scene lane ends 64 / 112 / 390); with them off 64 / 148 / 390 rows
+  differ; the GPU host's full-closure squeeze timing (full_squeeze_delay with the flag, min(block, 900 s) without).
+  `tests/junction_obstacle.rs` now transplants scenes too, skips leaders spawned / released in the compared step, and
+  runs with the wreck-flow model off (it tests junction perception).
+- **Stress test (not the realistic number):** `examples/wreck_flow.rs` (density driver + lane changes at lane ends +
+  junction yielding) disables about 38 % of the cars it spawns, about 6x the RL net's crash rate, so wrecks dominate
+  everything and arrival barely moves (CPU 30k at 50 min: arrived 4,209 before / 4,182 after; stopped > 5 min 1,809 /
+  1,925). The realistic measurement is the training agent's GPU A/B with its net at 100k, flags on vs off.
+- **On camera:** "A wreck closes the lanes it physically blocks; everyone else zips past, and on a one-lane street
+  police wave traffic through within minutes."

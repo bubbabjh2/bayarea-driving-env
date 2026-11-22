@@ -187,10 +187,13 @@ impl Sim {
             let (lo, hi, si, hl) = (vs.lane_lo[i] as i32, vs.lane_hi[i] as i32, f(vs.s[i]), 0.5 * f(vs.length[i]));
             let mut seen = false;
             let pw = vs.pass_wreck[i];
+            let side_pass = self.opts.wreck_side_pass;
             let mut l = lo;
             while l <= hi {
                 let mut a = self.blocking(lanes.ahead(vs, i, l), l);
                 while pw >= 0 && a >= 0 && vs.state[a as usize] == STATE_CRASHED && f(vs.s[a as usize]) <= f(vs.s[pw as usize]) + 0.1 { a = self.blocking(lanes.ahead(vs, a as usize, l), l); }
+                // wreck_side_pass: a wreck that does not reach my body (lateral clearance WRECK_SIDE_MARGIN) is beside my path
+                while side_pass && a >= 0 && vs.state[a as usize] == STATE_CRASHED && vs.edge[a as usize] == vs.edge[i] && !wreck_in_path(vs, i, a as usize) { a = self.blocking(lanes.ahead(vs, a as usize, l), l); }
                 if a >= 0 { seen = true; let gg = f(vs.s[a as usize]) - si - hl - 0.5 * f(vs.length[a as usize]); if gg < gap { gap = gg; leader = a; } }
                 l += 1;
             }
@@ -313,13 +316,19 @@ impl Sim {
             if l == -3 { if let Some(&j) = s.conflict_with.get(&k) { return j as i32; } }
             match &s.yield_by { Some(yb) if yb.len() > k && yb[k] >= 0 => yb[k], _ => -1 }
         };
-        let still = |s: &Sim, k: usize| -> bool { let vs = &s.vs; vs.state[k] == STATE_DRIVING && vs.speed[k] < 0.3 && vs.stopped_since[k] >= 0.0 && now - f(vs.stopped_since[k]) > 20.0 };
+        // deadlock_policy (DECISIONS.md 51): policy / brain cars too, after deadlock_break s of standstill (the JS: built-in
+        // drivers only, after 20 s); a policy car that goes first sees its blocker as an obstacle CREEP_GAP_POLICY m ahead
+        // (a body blocker: at most its real gap), so a pedal policy creeps through instead of holding 3 m short
+        let pol = self.opts.deadlock_policy;
+        let wait_s = if pol { self.opts.deadlock_break } else { 20.0 };
+        let still = |s: &Sim, k: usize| -> bool { let vs = &s.vs; vs.state[k] == STATE_DRIVING && vs.speed[k] < 0.3 && vs.stopped_since[k] >= 0.0 && now - f(vs.stopped_since[k]) > wait_s };
+        let creep_gap = |s: &Sim, k: usize| -> f32 { if s.vs.flags[k] & FLAG_BRAIN == 0 { 3.0 } else if s.vs.leader[k] >= 0 { f(s.vs.gap[k]).min(3.0) as f32 } else { CREEP_GAP_POLICY } };
         let mut seen: Vec<i32> = Vec::new();
         for i in 0..self.vs.high {
-            if self.vs.state[i] != STATE_DRIVING || self.vs.flags[i] & FLAG_BRAIN != 0 { continue; }
+            if self.vs.state[i] != STATE_DRIVING || (self.vs.flags[i] & FLAG_BRAIN != 0 && !pol) { continue; }
             if self.creep_until[i] > now {
                 let w = waits(self, i);
-                if w == self.creep_ignore[i] && self.vs.state[w as usize] != STATE_CRASHED { self.vs.leader[i] = -3; self.vs.gap[i] = 3.0; self.conflict_with.remove(&i); }
+                if w == self.creep_ignore[i] && self.vs.state[w as usize] != STATE_CRASHED { self.vs.gap[i] = creep_gap(self, i); self.vs.leader[i] = -3; self.conflict_with.remove(&i); }
                 continue;
             }
             if !still(self, i) { continue; }
@@ -334,7 +343,7 @@ impl Sim {
             }
             if ok && lo == i {
                 self.creep_until[i] = now + 10.0; self.creep_ignore[i] = waits(self, i);
-                self.vs.leader[i] = -3; self.vs.gap[i] = 3.0; self.conflict_with.remove(&i);
+                self.vs.gap[i] = creep_gap(self, i); self.vs.leader[i] = -3; self.conflict_with.remove(&i);
                 self.counters.deadlock_breaks += 1;
             }
         }
@@ -370,8 +379,19 @@ impl Sim {
             b.merge_cap = Some(r32(o.merge_cap));
             if o.side != 0 { side = o.side; d_end = if g.lg.is_some() { o.dist } else { o.dist + TAPER }; }
         }
+        // scene_lane_end (DECISIONS.md 51): my lane closed by a crash scene ahead on this edge is a lane end at the wreck
+        let mut scene_end = false;
+        if self.opts.scene_lane_end && self.edge_has_crash[e] != 0 && m < 0 {
+            if let Some((d, sd)) = self.scene_lane_end(i) { if d_end < 0.0 || d < d_end { d_end = d; side = sd; scene_end = true; } }
+        }
         if d_end < 0.0 { return; }
         b.le_dist = r32(d_end); b.le_side = side as i8;
+        if scene_end {
+            let merging = (vs.target_lane[i] >= 0 && vs.target_lane[i] != vs.lane[i] && vs.flags[i] & FLAG_BRAIN == 0) || f(vs.heading_rel[i]) * side as f64 > 0.04;
+            let gg = (if merging { d_end } else { d_end - MERGE_ROOM }) - 0.5 * f(vs.length[i]) - 1.0;
+            if gg < f(b.gap) { b.gap = r32(gg); b.leader = -2; }
+            return;
+        }
         let sidef = side as f64;
         let merging = (vs.target_lane[i] >= 0 && vs.target_lane[i] != vs.lane[i] && vs.flags[i] & FLAG_BRAIN == 0) || f(vs.heading_rel[i]) * sidef > 0.04;
         let at_node = d_end; // prevEndNode: + LANE_END_TAPER (0) with lane geometry, + 0 otherwise
@@ -398,6 +418,30 @@ impl Sim {
             if gg < cur { cur = f(r32(gg)); best = Some((gg, j as i32)); }
         }
         if let Some((gg, j)) = best { b.gap = r32(gg); b.leader = j; }
+    }
+
+    /// scene_lane_end: (distance to the wreck, side of the nearest open lane: +1 left) when my lane is closed by an
+    /// active, non-squeeze scene ahead on my edge within SCENE_END_LOOKAHEAD; None when it is not, or when the closure
+    /// (the blocks within SCENE_NEAR of the nearest one) covers every lane.
+    pub fn scene_lane_end(&self, i: usize) -> Option<(f64, i32)> {
+        let vs = &self.vs;
+        let e = vs.edge[i];
+        let recs = self.edge_crashes.get(&e)?;
+        let (si, lane) = (f(vs.s[i]), vs.lane[i] as i32);
+        let mut best: Option<f64> = None;
+        for &ri in recs {
+            let r = &self.crashes[ri];
+            if r.response != Response::Active || r.squeeze || r.s <= si || r.s - si > SCENE_END_LOOKAHEAD || (r.lane_mask >> lane) & 1 == 0 { continue; }
+            if best.map_or(true, |b| r.s < b) { best = Some(r.s); }
+        }
+        let rs = best?;
+        let mut all = 0i64;
+        for &ri in recs { let r = &self.crashes[ri]; if r.response == Response::Active && !r.squeeze && r.s > si && jm::abs(r.s - rs) < crate::contacts::SCENE_NEAR { all |= r.lane_mask; } }
+        let n = self.g.e_lanes[e as usize];
+        let mut open = -1i32;
+        for d in 1..n { if lane + d < n && (all >> (lane + d)) & 1 == 0 { open = lane + d; break; } if lane - d >= 0 && (all >> (lane - d)) & 1 == 0 { open = lane - d; break; } }
+        if open < 0 { return None; }
+        Some((jm::max(0.0, rs - si - SCENE_END_BACK), if open > lane { 1 } else { -1 }))
     }
 
     pub(crate) fn scene_pure(&self, i: usize, b: &mut Base) {
@@ -476,4 +520,16 @@ impl Sim {
         self.vs.pass_wreck[i] = k as i32; self.counters.wreck_passes += 1;
         self.passers.push(e as i32, i);
     }
+}
+
+/// scene_lane_end: lookahead (m) for a closed lane ahead on my edge
+pub const SCENE_END_LOOKAHEAD: f64 = 250.0;
+/// scene_lane_end: the lane end is this far (m) before the scene position (the front-most wreck centre)
+pub const SCENE_END_BACK: f64 = 5.0;
+/// deadlock_policy: the creep obstacle distance (m) a policy car sees for a conflict / yield blocker it goes before
+pub const CREEP_GAP_POLICY: f32 = 8.0;
+
+/// wreck_side_pass: wreck a overlaps car i's lateral extent (plus WRECK_SIDE_MARGIN) in the edge frame
+pub fn wreck_in_path(vs: &VehicleStore, i: usize, a: usize) -> bool {
+    jm::abs(f(vs.lat[a]) - f(vs.lat[i])) < vs.half_extent(i) + vs.half_extent(a) + crate::contacts::WRECK_SIDE_MARGIN
 }

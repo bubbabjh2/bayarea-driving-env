@@ -36,6 +36,26 @@ pub struct SimOpts {
     pub default_action: Action,
     pub fuel_cfg: crate::fuel::FuelCfg,
     pub slot_pool: usize,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a crash scene blocks only the lanes its wrecks cover by
+    /// at least half the lane width (the JS: every lane the footprint touches, lane_lo..lane_hi, so a spun car astride a
+    /// lane line closed two or three lanes).
+    pub wreck_lane_core: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a wreck is an obstacle in a lane next to the ones it
+    /// blocks only for a car whose body it overlaps laterally (with WRECK_SIDE_MARGIN): a car that fits past goes past
+    /// (the JS: every car in any lane the wreck's footprint touches stops behind it).
+    pub wreck_side_pass: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a lane blocked by a scene ahead is a lane end (leader
+    /// -2, obs lane-end distance / side toward the nearest open lane), so cars merge out early instead of stopping at the wreck.
+    pub scene_lane_end: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): the squeeze past a scene that closes every lane starts
+    /// after `full_squeeze_delay` (2-5 min: shoulder / opposite lane / waved through) instead of `squeeze_delay`.
+    pub single_lane_squeeze: bool,
+    /// see `single_lane_squeeze` (s; per scene in [delay, 2.5 x delay] from a hash of the scene id)
+    pub full_squeeze_delay: f64,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): the deadlock breaker (`deadlock_break` > 0) also acts for
+    /// policy / brain cars, after `deadlock_break` s of standstill (the JS: built-in drivers only, after 20 s); default
+    /// `deadlock_break` 30 s (the JS: 0, off).
+    pub deadlock_policy: bool,
     /// run the per-car physics of a step on the rayon pool (results identical; worth it above ~1k moving cars)
     pub parallel: bool,
     /// Model fix (default ON; false = the JS, required for JS-oracle checks, see [`SimOpts::js`]): re-plan a missed turn at the missed-exit event (connector entry) with the
@@ -167,7 +187,7 @@ impl SimOpts {
         steer_delay_steps: if self.steer_delay < 0.0 { -1 } else { jm::round(self.steer_delay / self.dt) as i32 } } }
     /// The JS sim's model (oracle checks, trace_check / v2_check, JS-port tests): Default with the model fixes off
     /// (replan_at_missed_event = false). Checkpoints trained on the JS CPU sim saw this model.
-    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, ..SimOpts::default() } }
+    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, ..SimOpts::default() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +199,8 @@ impl Default for SimOpts {
             touch_kmh: 1.0, layer_gap: 2.5, stuck_timeout: 1800.0, pass_wrecks: false, spawn_blocked_timeout: f64::INFINITY,
             cell_size: 25.0, table_bits: 18, leader_lookahead: 250.0, merge_lookahead: 80.0, lane_end_lookahead: 450.0, control_lookahead: 250.0,
             reroute: true, reroute_sight: 2000.0, squeeze_delay: 900.0, squeeze_speed: 3.0, density_interval: 60.0, path_sight: 0.0,
-            deadlock_break: 0.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
-            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
+            deadlock_break: 30.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
+            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
     }
 }
 

@@ -544,17 +544,23 @@ impl Sim {
         let vs = &mut self.vs;
         let mut lane_mask: i64 = 0;
         let mut s_max = 0.0;
-        for &s in all { if vs.edge[s] == e as i32 { let mut l = vs.lane_lo[s] as i32; while l <= vs.lane_hi[s] as i32 { lane_mask |= 1i64 << l; l += 1; } if f(vs.s[s]) > s_max { s_max = f(vs.s[s]); } } }
+        let core = self.opts.wreck_lane_core;
+        for &s in all { if vs.edge[s] == e as i32 { lane_mask |= wreck_lanes(&self.g, vs, s, core); if f(vs.s[s]) > s_max { s_max = f(vs.s[s]); } } }
         if lane_mask == 0 { lane_mask = 1i64 << vs.lane[fresh[0]]; s_max = f(vs.s[fresh[0]]); }
         let lanes = self.g.e_lanes[e];
         let mut blocked = 0; for l in 0..lanes { if (lane_mask >> l) & 1 != 0 { blocked += 1; } }
         let any_off = all.iter().any(|&q| vs.edge[q] != e as i32);
         let f0 = fresh[0];
         let id = self.crashes.len();
+        // single_lane_squeeze: a scene closing every lane is squeezed past after 2-5 min (shoulder, opposite lane, waved
+        // through), not after squeeze_delay; the delay per scene from a hash (no draw from the sim rng)
+        let full = blocked >= lanes;
+        let delay = if self.opts.single_lane_squeeze && full { full_squeeze_delay(self.opts.full_squeeze_delay, e as i32, self.time) }
+            else { (if full || any_off { 1.0 } else { 2.0 }) * self.opts.squeeze_delay };
         let rec = Scene { id, time: self.time, cause, severity, is_crash, scene: true, vehicles: fresh.to_vec(), commuters: fresh.iter().map(|&s| vs.commuter[s]).collect(),
             edge: e as i32, s: s_max, lane_mask, lanes_blocked: blocked, x: f(vs.x[f0]), z: f(vs.z[f0]), y: f(vs.y[f0]),
             block_start: self.time, block_end: self.time + block, clear_end: self.time + clear,
-            squeeze_at: self.time + jm::min(block, (if blocked >= lanes || any_off { 1.0 } else { 2.0 }) * self.opts.squeeze_delay),
+            squeeze_at: self.time + jm::min(block, delay),
             squeeze: false, response: Response::Active, permanent: block >= 1e8, gone: Vec::new(), delta_v_kmh: Vec::new(), closing: 0.0, disabled: Vec::new(), crash_type: String::new(), maneuver: "" };
         for &s in fresh { vs.state[s] = STATE_CRASHED; vs.clear_controls(s); vs.crashed_until[s] = r32(rec.clear_end); }
         if self.opts.impact_reverse { for &s in fresh { if let Some(u) = self.reverse_stash.remove(&s) { self.vs.speed[s] = r32(u); } } }
@@ -567,10 +573,15 @@ impl Sim {
     }
 
     fn move_off_lanes(&mut self, ri: usize) {
-        let g = self.gw();
         let vehicles = self.crashes[ri].vehicles.clone();
-        for s in vehicles {
-            if self.vs.state[s] != STATE_CRASHED || self.crashes[ri].gone.contains(&s) { continue; }
+        for s in vehicles { self.move_off_one(ri, s); }
+    }
+
+    /// move_off_lanes for one wreck of scene ri: onto the right shoulder, or hauled away where there is none.
+    fn move_off_one(&mut self, ri: usize, s: usize) {
+        let g = self.gw();
+        {
+            if self.vs.state[s] != STATE_CRASHED || self.crashes[ri].gone.contains(&s) { return; }
             self.vs.flags[s] |= FLAG_SHOULDER;
             let ee = self.vs.edge[s] as usize;
             let sh = if g.is_shoulder_road(ee) { self.opts.freeway_shoulder } else { self.opts.shoulder };
@@ -578,14 +589,33 @@ impl Sim {
                 if self.vs.flags[s] & FLAG_STRANDED != 0 { self.counters.towed += 1; } else { self.counters.cleared += 1; }
                 self.counters.hauled_away += 1;
                 self.emit(crate::sim::EV_CLEARED, s, -1, f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-                self.crashes[ri].gone.push(s); self.release(s); continue;
+                self.crashes[ri].gone.push(s); self.release(s); return;
             }
+            let mut sp = jm::min(g.e_length[ee] - 15.0, jm::max(15.0, f(self.vs.s[s])));
+            if self.opts.single_lane_squeeze { sp = self.shoulder_free_s(ee, s, sp); }
             let vs = &mut self.vs;
             vs.conn[s] = -1;
-            vs.s[s] = r32(jm::min(g.e_length[ee] - 15.0, jm::max(15.0, f(vs.s[s]))));
+            vs.s[s] = r32(sp);
             vs.lat[s] = r32(-(f(vs.hw[s]) + 0.3)); vs.heading_rel[s] = 0.0; vs.speed[s] = 0.0; vs.v_lat[s] = 0.0; vs.yaw_rate[s] = 0.0;
             vs.update_lanes(s, &g, ee); vs.update_pose(s, &g); vs.save_pose(s); self.counters.towed_to_shoulder += 1;
         }
+    }
+
+    /// single_lane_squeeze: a shoulder position for wreck q on edge e at or behind `sp` that no wreck already on the
+    /// shoulder there occupies (1 m apart), so a tow never puts one wreck onto another; `sp` if none is found within the edge
+    pub(crate) fn shoulder_free_s(&self, e: usize, q: usize, sp: f64) -> f64 {
+        let vs = &self.vs;
+        let Some(list) = self.edge_crashes.get(&(e as i32)) else { return sp };
+        let mut on: Vec<(f64, f64)> = Vec::new();
+        for &ri in list { for &o in &self.crashes[ri].vehicles { if o != q && vs.state[o] == STATE_CRASHED && vs.edge[o] == e as i32 && vs.flags[o] & FLAG_SHOULDER != 0 && vs.lane_hi[o] < vs.lane_lo[o] { on.push((f(vs.s[o]), f(vs.hl[o]))); } } }
+        let hl = f(vs.hl[q]);
+        let mut s = sp;
+        for _ in 0..8 {
+            let Some(&(so, ho)) = on.iter().find(|&&(so, ho)| jm::abs(so - s) < hl + ho + 1.0) else { return s };
+            s = so - hl - ho - 1.0;
+            if s < 15.0 { return sp; }
+        }
+        sp
     }
 
     pub(crate) fn scenes(&mut self) {
@@ -602,7 +632,8 @@ impl Sim {
                 if r.response == Response::Active && r.is_crash && !r.squeeze {
                     let vs = &self.vs;
                     let (mut m, mut s_max) = (0i64, 0.0);
-                    for &q in &r.vehicles { if vs.edge[q] == r.edge && vs.state[q] == STATE_CRASHED { let mut l = vs.lane_lo[q] as i32; while l <= vs.lane_hi[q] as i32 { m |= 1i64 << l; l += 1; } if f(vs.s[q]) > s_max { s_max = f(vs.s[q]); } } }
+                    let core = self.opts.wreck_lane_core;
+                    for &q in &r.vehicles { if vs.edge[q] == r.edge && vs.state[q] == STATE_CRASHED { m |= wreck_lanes(&self.g, vs, q, core); if f(vs.s[q]) > s_max { s_max = f(vs.s[q]); } } }
                     if m != 0 { let r = &mut self.crashes[ri]; r.lane_mask = m; r.s = s_max; }
                 }
             }
@@ -661,4 +692,43 @@ pub(crate) fn adjacent_or_freeway_free(g: &World, a: usize, b: usize) -> bool {
     if af == bf || af == bt || at == bf || at == bt { return true; }
     if !g.is_shoulder_road(a) && !g.is_shoulder_road(b) { return true; }
     match &g.contact_pairs { Some(set) => set.contains(&World::contact_pair_key(a as i64, b as i64)), None => false }
+}
+
+/// scene_lane_end: blocks within this distance (m) of each other on an edge form one closure
+pub const SCENE_NEAR: f64 = 60.0;
+
+/// wreck_lane_core / wreck_side_pass: lateral clearance (m) a passing car keeps from a wreck's footprint
+pub const WRECK_SIDE_MARGIN: f64 = 0.3;
+/// wreck_lane_core: half width (m) of the typical passing car (VEHICLE_PARAMS car: 1.8 m wide)
+pub const PASS_HALF_WIDTH: f64 = 0.9;
+
+/// The lanes wreck q blocks (bit mask). `core` (SimOpts::wreck_lane_core): the lanes its footprint reaches into by more
+/// than a car centred in that lane can clear (w / 2 - PASS_HALF_WIDTH - WRECK_SIDE_MARGIN, 0.55 m in a 3.5 m lane);
+/// its centre lane if none. Off = the JS: every lane its footprint touches (lane_lo..lane_hi).
+pub fn wreck_lanes(g: &World, vs: &crate::vehicle::VehicleStore, q: usize, core: bool) -> i64 {
+    let (lo, hi) = (vs.lane_lo[q] as i32, vs.lane_hi[q] as i32);
+    let mut m = 0i64;
+    if !core { let mut l = lo; while l <= hi { m |= 1i64 << l; l += 1; } return m; }
+    if hi < lo { return 0; }
+    let e = vs.edge[q] as usize;
+    let w = g.lane_w(e, f(vs.s[q]));
+    let he = vs.half_extent(q);
+    let lat = f(vs.lat[q]);
+    let clear = 0.5 * w - PASS_HALF_WIDTH - WRECK_SIDE_MARGIN;
+    for l in lo..=hi {
+        let ov = jm::min((l + 1) as f64 * w, lat + he) - jm::max(l as f64 * w, lat - he);
+        if ov > clear { m |= 1i64 << l; }
+    }
+    if m == 0 { m = 1i64 << vs.lane[q]; }
+    m
+}
+
+/// single_lane_squeeze: delay (s) before a full closure is squeezed past, in [d, 2.5 d] from a hash of the scene's edge
+/// and opening step (the same on both backends; no draw from the sim rng)
+pub fn full_squeeze_delay(d: f64, edge: i32, time: f64) -> f64 {
+    let step = jm::round(time / 0.05) as i64 as u32;
+    let h = (edge as u32).wrapping_mul(2654435761) ^ step.wrapping_mul(0x9e3779b9);
+    let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b3c6d);
+    let u = ((h ^ (h >> 12)) >> 8) as f64 / 16777216.0;
+    d * (1.0 + 1.5 * u)
 }
