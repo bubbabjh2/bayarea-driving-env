@@ -1236,3 +1236,29 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   1,925). The realistic measurement is the training agent's GPU A/B with its net at 100k, flags on vs off.
 - **On camera:** "A wreck closes the lanes it physically blocks; everyone else zips past, and on a one-lane street
   police wave traffic through within minutes."
+
+## 52. Wrecks are towed off the lanes at walking pace (`gradual_tow`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** a squeeze (now after 2-5 min for full closures, entry 51) or a block end moves the wrecks off the lanes with
+  the JS `_moveOffLanes`: an instant jump onto the shoulder, or, where the shoulder is narrower than the car + 0.4 m
+  (most city streets: 1 m), the wreck vanishes. Both are visible teleports in filmed runs.
+- **Fix:** the wreck slides instead, kinematically, laterally at `TOW_SPEED` 0.5 m/s and turning toward the nearer
+  lane heading at `TOW_YAW` 0.1 rad/s (a lane in ~7 s; the shoulder from lane 2 of a motorway in ~21 s). Target: the
+  shoulder, lat -(hw + 0.3), as the JS; without shoulder room the kerb (its right side at the kerb line, -shoulder +
+  hw + 0.05), and it is hauled away `TOW_HAUL` 30 s after the tow started (the tow truck loads it). It stays a body
+  throughout: the next step's contacts separate it from anything it meets (a push, < 1 km/h, below the contact event
+  threshold), so it never ends inside another car; leaders see it in its current lanes, so traffic waits while it is
+  in the way. A wreck on a junction connector still jumps (rare). CPU: contacts.rs `advance_tows` (end of each step);
+  GPU: the host flags the wreck TOW / TOW_KERB (veh flags 32768 / 65536, op SET_FLAGS) and keeps the kerb tows' haul
+  time; `kernels/wreck_flow_tow.wgsl` moves it in the integrate kernel's crashed branch (after model_integrate).
+  Flag off (`SimOpts::js()` / `GpuOptions::js_model()`) = the JS jump.
+- **Alternatives:** a velocity-driven slide through the locked-wheel dynamics (friction stops a 0.5 m/s push within a
+  step; the tow would depend on the tyre model); an overlap check before each move (the GPU integrate kernel has no
+  lane lists bound; the contact pass already guarantees no lasting overlap).
+- **Tests:** `bayenv-sim/tests/wreck_flow.rs` `gradual_tow_slides_wrecks_off`: motorway, squeeze after 60 s: the JS
+  jumps 10.5 m in a step, the fix moves <= 0.025 m per step and is on the shoulder after 21 s; 1-lane residential road:
+  pushed to the kerb, hauled away 30.0 s after the squeeze (the JS: both wrecks vanish at once).
+  `bayenv-gpu/tests/wreck_flow.rs` `single_lane_squeeze_on_the_gpu`: TOW wrecks move <= 0.025 m per step, none jumps.
+- **On camera:** "Nothing teleports: a tow truck drags the wreck onto the shoulder at walking pace while traffic
+  creeps past."

@@ -140,6 +140,11 @@ fn main() {
         let sim = &cpu.sim;
         let c = &sim.counters;
         println!("== final: spawned {} arrived {} ({:.1}% of {n} commuters) crash_events {} disabling {} crashed_veh {} minor {} by_severity {:?}", c.spawned, arrived, 100.0 * arrived as f64 / n as f64, c.crashes, c.disabling_crashes, c.crashed_vehicles, c.minor_contacts, c.by_severity);
+        // disabling crashes by type / maneuver (contacts.rs classify_crash)
+        let mut kinds: std::collections::BTreeMap<String, u64> = Default::default();
+        for r in sim.crashes.iter().filter(|r| r.is_crash && r.scene) { *kinds.entry(format!("{} / {}", r.crash_type, r.maneuver)).or_default() += 1; }
+        let mut kv: Vec<_> = kinds.into_iter().collect(); kv.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("== disabling crashes by type / maneuver: {:?}", kv);
         // scene census
         let mut by: std::collections::BTreeMap<(i32, usize), Vec<u32>> = Default::default();
         let mut sev: std::collections::BTreeMap<&str, (u64, f64, f64)> = Default::default();

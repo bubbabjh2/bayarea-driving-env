@@ -582,9 +582,18 @@ impl Sim {
         let g = self.gw();
         {
             if self.vs.state[s] != STATE_CRASHED || self.crashes[ri].gone.contains(&s) { return; }
+            if self.opts.gradual_tow && self.tows.iter().any(|t| t.0 == s) { return; }
             self.vs.flags[s] |= FLAG_SHOULDER;
             let ee = self.vs.edge[s] as usize;
             let sh = if g.is_shoulder_road(ee) { self.opts.freeway_shoulder } else { self.opts.shoulder };
+            // gradual_tow: slide there (tows advanced at the end of every step), from the edge frame only (a wreck on a
+            // junction connector still jumps)
+            if self.opts.gradual_tow && self.vs.conn[s] < 0 && g.e_length[ee] >= 30.0 {
+                let kerb = sh < 2.0 * f(self.vs.hw[s]) + 0.4;
+                self.tows.push((s, ri, self.time, kerb));
+                if !kerb { self.counters.towed_to_shoulder += 1; }
+                return;
+            }
             if sh < 2.0 * f(self.vs.hw[s]) + 0.4 || g.e_length[ee] < 30.0 {
                 if self.vs.flags[s] & FLAG_STRANDED != 0 { self.counters.towed += 1; } else { self.counters.cleared += 1; }
                 self.counters.hauled_away += 1;
@@ -618,8 +627,47 @@ impl Sim {
         sp
     }
 
+    /// gradual_tow: one step of every tow: the wreck moves laterally toward its target (the shoulder, -(hw + 0.3); or,
+    /// without shoulder room, its body's right side at the kerb line) at TOW_SPEED and turns toward the lane heading at
+    /// TOW_YAW (to the nearer of along / against it), kinematically (the contacts of the next step separate it from any body it meets, like a push); a
+    /// kerb tow is hauled away TOW_HAUL s after it started.
+    fn advance_tows(&mut self) {
+        if self.tows.is_empty() { return; }
+        let g = self.gw();
+        let dt = self.dt;
+        let list = std::mem::take(&mut self.tows);
+        let mut keep = Vec::new();
+        for (q, ri, t0, kerb) in list {
+            if self.vs.state[q] != STATE_CRASHED || self.crashes[ri].gone.contains(&q) { continue; }
+            if kerb && self.time - t0 >= TOW_HAUL {
+                if self.vs.flags[q] & FLAG_STRANDED != 0 { self.counters.towed += 1; } else { self.counters.cleared += 1; }
+                self.counters.hauled_away += 1;
+                self.emit(crate::sim::EV_CLEARED, q, -1, f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+                self.crashes[ri].gone.push(q); self.release(q);
+                continue;
+            }
+            let vs = &mut self.vs;
+            let e = vs.edge[q] as usize;
+            let hw = f(vs.hw[q]);
+            let sh = if g.is_shoulder_road(e) { self.opts.freeway_shoulder } else { self.opts.shoulder };
+            let tgt = if kerb { -sh + hw + 0.05 } else { -(hw + 0.3) };
+            let (lat, hr) = (f(vs.lat[q]), f(vs.heading_rel[q]));
+            let dl = jm::min(TOW_SPEED * dt, jm::max(-TOW_SPEED * dt, tgt - lat));
+            let goal = if jm::abs(hr) > 0.5 * jm::PI { if hr > 0.0 { jm::PI } else { -jm::PI } } else { 0.0 };   // along the lane, either way round
+            let dh = jm::min(TOW_YAW * dt, jm::max(-TOW_YAW * dt, goal - hr));
+            let moving = jm::abs(dl) > 1e-4 || jm::abs(dh) > 1e-4;   // (f32 storage: within 0.1 mm / mrad = there)
+            if moving {
+                vs.lat[q] = r32(lat + dl); vs.heading_rel[q] = r32(hr + dh); vs.speed[q] = 0.0; vs.v_lat[q] = 0.0; vs.yaw_rate[q] = 0.0;
+                vs.save_pose(q); vs.update_lanes(q, &g, e); vs.update_pose(q, &g);
+            }
+            if kerb || moving { keep.push((q, ri, t0, kerb)); }
+        }
+        self.tows = keep;
+    }
+
     pub(crate) fn scenes(&mut self) {
         if self.stations.is_some() && !self.lot.is_empty() { self.pumps(); }
+        if self.opts.gradual_tow { self.advance_tows(); }
         self.barrier_touch = std::mem::take(&mut self.barrier_now);
         self.barrier_ep = std::mem::take(&mut self.barrier_ep_now);
         if self.pair_event.len() > 200000 { let t = self.time; self.pair_event.retain(|_, v| !(t - *v > 7200.0)); }
@@ -732,3 +780,10 @@ pub fn full_squeeze_delay(d: f64, edge: i32, time: f64) -> f64 {
     let u = ((h ^ (h >> 12)) >> 8) as f64 / 16777216.0;
     d * (1.0 + 1.5 * u)
 }
+
+/// gradual_tow: lateral tow / push speed (m/s; a lane in about 7 s, the shoulder from the far lane of a 4-lane road in ~25 s)
+pub const TOW_SPEED: f64 = 0.5;
+/// gradual_tow: straightening rate (rad/s)
+pub const TOW_YAW: f64 = 0.1;
+/// gradual_tow: a wreck pushed to the kerb (no shoulder room) is hauled away this long (s) after the tow started
+pub const TOW_HAUL: f64 = 30.0;

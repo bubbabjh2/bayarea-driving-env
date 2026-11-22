@@ -137,19 +137,33 @@ fn wreck_flow_leaders_match_cpu() {
 
 /// GpuOptions::single_lane_squeeze on the GPU host: a GPU closed loop (3,000 commuters, the same driver on the GPU's
 /// own obs, 12 min); every crash scene closing all lanes is squeezed past after 2-5 min (full_squeeze_delay, the CPU's
-/// function), with the flag off after min(block, squeeze_delay); with wreck_lane_core no scene has an empty mask.
+/// function), with the flag off after min(block, squeeze_delay); with wreck_lane_core no scene has an empty mask;
+/// gradual_tow: wrecks slide off the lanes at <= 0.5 m/s (flag TOW), never jump onto the shoulder (they do without it).
 #[test]
 fn single_lane_squeeze_on_the_gpu() {
     let w = match bayenv_world::World::load(Path::new("../../../data")) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("wreck_flow", &format!("world: {e}")); return } };
     let (start, dt, cap) = (7.0 * 3600.0, 0.05, 4096);
     for on in [true, false] {
         let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
-        if !on { o.single_lane_squeeze = false; o.wreck_lane_core = false; }
+        if !on { o.single_lane_squeeze = false; o.wreck_lane_core = false; o.gradual_tow = false; }
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("wreck_flow: no GPU ({e}): not run"); return } };
         gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
         let mut gobs = vec![0f32; cap * W];
+        // gradual_tow: per crashed slot the last lat; (largest lateral step of a TOW wreck, tows seen, wrecks that jumped > 1 m in a step)
+        let mut last: Vec<Option<(f32, f32)>> = vec![None; cap];
+        let (mut tow_step, mut towing, mut jumps) = (0f32, std::collections::HashSet::new(), 0usize);
         for _ in 0..(12.0 * 60.0 / dt) as usize {
             let st = gpu.read_state();
+            for i in 0..cap {
+                if st.u(i, 7) != 2 { last[i] = None; continue; }
+                let (lat, sp) = (st.f(i, 4), st.f(i, 18));
+                if let Some((l0, sp0)) = last[i] { if sp0 == sp {
+                    let d = (lat - l0).abs();
+                    if st.u(i, 10) & bayenv_gpu::layout::flag::TOW != 0 { towing.insert((i, sp.to_bits())); tow_step = tow_step.max(d); }
+                    if d > 1.0 && st.u(i, 10) & bayenv_gpu::layout::flag::SHOULDER != 0 { jumps += 1; }
+                } }
+                last[i] = Some((lat, sp));
+            }
             let rows: Vec<f32> = (0..cap).flat_map(|i| if st.u(i, 7) == 1 { policy(&gobs[i * W..(i + 1) * W]) } else { [0.0, 0.0, 0.3] }).collect();
             gpu.set_actions(&rows, 0); gpu.run_steps(1); let _ = gpu.take_records();
             gpu.read_obs_into(&mut gobs);
@@ -169,6 +183,9 @@ fn single_lane_squeeze_on_the_gpu() {
         }
         eprintln!("flags {}: {full} full closures (squeeze timing as expected in {ok}), {partial} partial, {empty} with an empty mask", if on { "on" } else { "off" });
         assert!(full >= 3 && ok == full, "full closures {full}, as expected {ok}");
+        eprintln!("  tows {} (largest lateral step {tow_step:.4} m), wrecks jumping > 1 m onto the shoulder {jumps}", towing.len());
         if on { assert_eq!(empty, 0, "wreck_lane_core: no scene without a lane"); }
+        if on { assert!(!towing.is_empty() && tow_step <= 0.5 * dt as f32 + 1e-3 && jumps == 0, "gradual_tow: tows {}, step {tow_step}, jumps {jumps}", towing.len()); }
+        else { assert!(towing.is_empty(), "no TOW flag without gradual_tow"); }   // (the JS squeezes after >= 10 min: few in 12 min)
     }
 }

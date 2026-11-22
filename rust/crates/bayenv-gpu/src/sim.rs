@@ -207,6 +207,9 @@ pub struct GpuOptions {
     /// Wreck flow (SimOpts::deadlock_policy; kernels/wreck_flow_junction.wgsl): the deadlock breaker (deadlock_break s,
     /// default 30) also acts for policy cars; a policy car going first sees its blocker 8 m ahead (a body: <= 3 m).
     pub deadlock_policy: bool,
+    /// Wreck flow (SimOpts::gradual_tow; kernels/wreck_flow_tow.wgsl, DECISIONS.md 52): a wreck moved off the lanes slides
+    /// there at 0.5 m/s (flag TOW; TOW_KERB without shoulder room: hauled away 30 s after the start) instead of jumping.
+    pub gradual_tow: bool,
     /// MODEL fix (default 0.15 s; negative = the JS; kernels/model_integrate.wgsl): steering leaves the control ring after
     /// round(steer_delay / dt) steps when that is shorter than the reaction delay; the pedals keep it. SimOpts::steer_delay
     pub steer_delay: f64,
@@ -256,7 +259,7 @@ impl GpuOptions {
         match name { "indirect_resolve" => self.indirect_resolve = on, "fused_resolve" => self.fused_resolve = on, "sorted_order" => self.sorted_order = on, "fast_scan" => self.fast_scan = on, "fast_search" => self.fast_search = on, "zero_init_workgroup" => self.zero_init_workgroup = on, "cpu_connector_join" => self.cpu_connector_join = on, "contact_tangent" => self.contact_tangent = on, "deterministic_contacts" => self.deterministic_contacts = on, "deterministic_spawn" => self.deterministic_spawn = on, "deterministic_events" => self.deterministic_events = on, "deterministic_leaders" => self.deterministic_leaders = on,
             "wreck_real_mass" => self.wreck_real_mass = on, "curvature_dynamics" => self.curvature_dynamics = on, "smooth_geometry" => self.smooth_geometry = on, "junction_radii" => self.junction_radii = on, "spawn_clearance" => self.spawn_clearance = on, "heading_preview" => self.heading_preview = on, "wreck_end_stop" => self.wreck_end_stop = on,
             "contact_episodes" => self.contact_episodes = on, "connector_barrier" => self.connector_barrier = on, "box_barrier" => self.box_barrier = on, "lane_drop_hop" => self.lane_drop_hop = on, "brake_hold" => self.brake_hold = on, "static_hold" => self.static_hold = on, "idle_creep" => self.idle_creep = on, "mountable_kerbs" => self.mountable_kerbs = on, "hill_rollback" => self.hill_rollback = on, "obs_after_step" => self.obs_after_step = on, "guide_in_box" => self.guide_in_box = on, "obs_ring_fix" => self.obs_ring_fix = on, "junction_obstacle" => self.junction_obstacle = on, "waits_prev_step" => self.waits_prev_step = on, "box_standstill" => self.box_standstill = on, "lane_end_into" => self.lane_end_into = on, "junction_cand_cap" => self.junction_cand_cap = on, "sense_list_behind" => self.sense_list_behind = on, "guide_odometer" => self.guide_odometer = on, "sector_snap" => self.sector_snap = on, "guide_stop_spawn" => self.guide_stop_spawn = on,
-            "wreck_lane_core" => self.wreck_lane_core = on, "wreck_side_pass" => self.wreck_side_pass = on, "scene_lane_end" => self.scene_lane_end = on, "single_lane_squeeze" => self.single_lane_squeeze = on, "deadlock_policy" => self.deadlock_policy = on,
+            "wreck_lane_core" => self.wreck_lane_core = on, "wreck_side_pass" => self.wreck_side_pass = on, "scene_lane_end" => self.scene_lane_end = on, "single_lane_squeeze" => self.single_lane_squeeze = on, "deadlock_policy" => self.deadlock_policy = on, "gradual_tow" => self.gradual_tow = on,
             "heavy_brakes" => self.heavy_brakes = on, "barrier_soft_push" => self.barrier_soft_push = on, "impact_reverse" => self.impact_reverse = on,
             "profile" => self.profile = on, _ => return Err(format!("unknown GpuOptions flag {name}")) }
         Ok(())
@@ -272,13 +275,13 @@ impl GpuOptions {
         kernels::ModelFixes { cpu_connector_join: self.cpu_connector_join, contact_tangent: self.contact_tangent, wreck_real_mass: self.wreck_real_mass,
             curvature_dynamics: self.curvature_dynamics, wreck_end_stop: self.wreck_end_stop, contact_episodes: self.contact_episodes, connector_barrier: self.connector_barrier, box_barrier: self.box_barrier,
             brake_hold: self.brake_hold, heavy_brakes: self.heavy_brakes, barrier_soft_push: self.barrier_soft_push, impact_reverse: self.impact_reverse, spawn_clearance: self.spawn_clearance,
-            static_hold: self.static_hold, idle_creep: self.idle_creep, mountable_kerbs: self.mountable_kerbs, hill_rollback: self.hill_rollback, obs_after_step: self.obs_after_step, guide_in_box: self.guide_in_box, obs_ring_fix: self.obs_ring_fix, junction_obstacle: self.junction_obstacle, waits_prev_step: self.waits_prev_step && self.deterministic_leaders, box_standstill: self.box_standstill, lane_end_into: self.lane_end_into, junction_cand_cap: self.junction_cand_cap, sense_list_behind: self.sense_list_behind && self.obs_after_step, guide_odometer: self.guide_odometer && self.obs != ObsMode::V3, sector_snap: self.sector_snap, guide_stop_spawn: self.guide_stop_spawn && self.obs != ObsMode::V3, wreck_lane_core: self.wreck_lane_core, wreck_side_pass: self.wreck_side_pass, scene_lane_end: self.scene_lane_end, single_lane_squeeze: self.single_lane_squeeze, deadlock_policy: self.deadlock_policy && self.deadlock_break != 0, lane_drop_hop: self.lane_drop_hop, steer_delay_steps: if self.steer_delay < 0.0 { None } else { Some(jsmath::round(self.steer_delay / self.dt) as u32) } }
+            static_hold: self.static_hold, idle_creep: self.idle_creep, mountable_kerbs: self.mountable_kerbs, hill_rollback: self.hill_rollback, obs_after_step: self.obs_after_step, guide_in_box: self.guide_in_box, obs_ring_fix: self.obs_ring_fix, junction_obstacle: self.junction_obstacle, waits_prev_step: self.waits_prev_step && self.deterministic_leaders, box_standstill: self.box_standstill, lane_end_into: self.lane_end_into, junction_cand_cap: self.junction_cand_cap, sense_list_behind: self.sense_list_behind && self.obs_after_step, guide_odometer: self.guide_odometer && self.obs != ObsMode::V3, sector_snap: self.sector_snap, guide_stop_spawn: self.guide_stop_spawn && self.obs != ObsMode::V3, wreck_lane_core: self.wreck_lane_core, wreck_side_pass: self.wreck_side_pass, scene_lane_end: self.scene_lane_end, single_lane_squeeze: self.single_lane_squeeze, deadlock_policy: self.deadlock_policy && self.deadlock_break != 0, gradual_tow: self.gradual_tow, lane_drop_hop: self.lane_drop_hop, steer_delay_steps: if self.steer_delay < 0.0 { None } else { Some(jsmath::round(self.steer_delay / self.dt) as u32) } }
     }
     /// Every model fix off: the JS kernels (oracle checks, legacy checkpoints).
     pub fn js_model(mut self) -> GpuOptions {
         self.cpu_connector_join = false; self.contact_tangent = false; self.wreck_real_mass = false; self.curvature_dynamics = false; self.smooth_geometry = false; self.junction_radii = false; self.spawn_clearance = false; self.wreck_end_stop = false;
         self.contact_episodes = false; self.connector_barrier = false; self.box_barrier = false; self.lane_drop_hop = false; self.brake_hold = false; self.static_hold = false; self.idle_creep = false; self.mountable_kerbs = false; self.hill_rollback = false; self.obs_after_step = false; self.guide_in_box = false; self.obs_ring_fix = false; self.junction_obstacle = false; self.waits_prev_step = false; self.box_standstill = false; self.lane_end_into = false; self.junction_cand_cap = false; self.sense_list_behind = false; self.guide_odometer = false; self.sector_snap = false; self.guide_stop_spawn = false; self.steer_delay = -1.0; self.heavy_brakes = false; self.barrier_soft_push = false; self.impact_reverse = false;
-        self.wreck_lane_core = false; self.wreck_side_pass = false; self.scene_lane_end = false; self.single_lane_squeeze = false; self.deadlock_policy = false; self.deadlock_break = 0;
+        self.wreck_lane_core = false; self.wreck_side_pass = false; self.scene_lane_end = false; self.single_lane_squeeze = false; self.deadlock_policy = false; self.deadlock_break = 0; self.gradual_tow = false;
         self
     }
     /// Optional device features these options use (timestamp queries when profiling).
@@ -290,7 +293,7 @@ impl Default for GpuOptions {
     fn default() -> Self {
         GpuOptions { capacity: 131072, dt: 0.05, start_time: 5.0 * 3600.0, seed: 1, obs: ObsMode::V2, steer_rate: false, decide_every: 1, features: Features::default(),
             controls: true, junctions: true, table_bits: 18, contact_cap: 131072, ev_cap: 16384, spawn_queue: 16384, op_cap: 16384, max_blocks: 4096, route_slack: 1 << 22,
-            resolve_rounds: 12, progress_weight: 1.0, jerk_weight: 0.5, jerk_reward: false, grade_obs: true, squeeze_delay: 15.0 * 60.0, deadlock_break: 30, reroute: true, keep_events: false, record_events: true, record_share: false, missed_at_out_edge: false, indirect_resolve: true, fused_resolve: true, sorted_order: true, fast_scan: true, fast_search: true, cpu_connector_join: true, contact_tangent: true, deterministic_contacts: true, deterministic_spawn: true, deterministic_events: true, deterministic_leaders: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, heading_preview: false, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, idle_creep: true, mountable_kerbs: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, steer_delay: 0.15, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, zero_init_workgroup: false, profile: false, return_trips: true, refuel_budget_ms: f64::INFINITY,
+            resolve_rounds: 12, progress_weight: 1.0, jerk_weight: 0.5, jerk_reward: false, grade_obs: true, squeeze_delay: 15.0 * 60.0, deadlock_break: 30, reroute: true, keep_events: false, record_events: true, record_share: false, missed_at_out_edge: false, indirect_resolve: true, fused_resolve: true, sorted_order: true, fast_scan: true, fast_search: true, cpu_connector_join: true, contact_tangent: true, deterministic_contacts: true, deterministic_spawn: true, deterministic_events: true, deterministic_leaders: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, heading_preview: false, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, idle_creep: true, mountable_kerbs: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, steer_delay: 0.15, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, zero_init_workgroup: false, profile: false, return_trips: true, refuel_budget_ms: f64::INFINITY,
             route_threads: std::thread::available_parallelism().map_or(1, |n| n.get()), route_ahead: 300.0, route_cache: 0 }
     }
 }
@@ -400,6 +403,8 @@ pub struct GpuSim {
     ops_pending: Vec<u32>,
     wrecks: HashMap<u32, Wreck>,
     in_crash: HashSet<u32>,
+    /// gradual_tow: wrecks being towed (slot -> (scene, start time, kerb: hauled away TOW_HAUL s after the start))
+    tows: HashMap<u32, (usize, f64, bool)>,
     crash_x: HashMap<u32, CrashX>,
     refuel_queue: Vec<(u32, u32)>,
     /// slots whose pending refuel plan was requested while driving (LOWFUEL b = 0): their guidance shows the stop
@@ -570,7 +575,7 @@ impl GpuSim {
             k: HashMap::new(), bg: HashMap::new(), scan, hscan, fscan, fhscan, params: Params::default(), n_counts, t_size, w_bits, io_words, obs_size, n_agents,
             route_words: 0, route_cap: 0, route_mirror: Vec::new(), edge_head: vec![0; blob.e], block_free: (0..opts.max_blocks as u32).rev().collect(), block_next: vec![0; opts.max_blocks],
             free: (0..cap as u32).rev().collect(), slot_trip: vec![-1; cap], slot_route: vec![0; cap * 2], slot_station: vec![-1; cap],
-            queue_free: (0..opts.spawn_queue as u32).rev().collect(), queue_high: 0, ops_pending: Vec::new(), wrecks: HashMap::new(), in_crash: HashSet::new(), crash_x: HashMap::new(),
+            queue_free: (0..opts.spawn_queue as u32).rev().collect(), queue_high: 0, ops_pending: Vec::new(), wrecks: HashMap::new(), in_crash: HashSet::new(), tows: HashMap::new(), crash_x: HashMap::new(),
             refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
             counters: Counters::default(), gpu_stats: [0; 64], events: Vec::new(), closed_key: None, closed_n: 0, closed_edges: Vec::new(),
             edge_speed_ema: HashMap::new(), edge_speed_order: Vec::new(), traffic_penalty: HashMap::new(), penalty_order: Vec::new(), pending_penalty: None, next_traffic: -1e9,
@@ -1436,6 +1441,15 @@ impl GpuSim {
             if self.crashes[id].gone.contains(&s) || !self.wrecks.contains_key(&s) { continue; }
             let w = self.wrecks[&s]; let e = w.edge as usize; let t = &VEHICLE_PARAMS[(w.ty as usize).min(3)];
             let sh = if self.world.graph.class[e] <= 3 { 3.0 } else { 1.0 };
+            // gradual_tow (bayenv-sim contacts.rs move_off_one / advance_tows): the kernel slides it (kernels/wreck_flow_tow.wgsl)
+            if self.opts.gradual_tow && self.world.graph.length[e] >= 30.0 {
+                if self.tows.contains_key(&s) { continue; }
+                let kerb = sh < t.width + 0.4;
+                self.tows.insert(s, (id, self.time, kerb));
+                self.op(op::SET_FLAGS, s, flag::SHOULDER | flag::TOW | if kerb { flag::TOW_KERB } else { 0 }, 0);
+                if !kerb { self.counters.towed_to_shoulder += 1; }
+                continue;
+            }
             if sh < t.width + 0.4 || self.world.graph.length[e] < 30.0 {
                 self.crashes[id].gone.push(s); self.counters.hauled_away += 1;
                 self.op(op::FREE, s, 0, 0); self.in_crash.remove(&s); self.wrecks.remove(&s);
@@ -1463,6 +1477,20 @@ impl GpuSim {
     }
 
     fn scenes(&mut self) {
+        if !self.tows.is_empty() {
+            // gradual_tow: kerb tows are hauled away TOW_HAUL s after they started; finished / cleared ones are forgotten
+            let now = self.time;
+            let mut due: Vec<(u32, usize)> = self.tows.iter().filter(|(_, t)| t.2 && now - t.1 >= bayenv_sim::contacts::TOW_HAUL).map(|(&s, t)| (s, t.0)).collect();
+            due.sort();
+            for (s, id) in due {
+                self.tows.remove(&s);
+                if !self.wrecks.contains_key(&s) || self.crashes[id].gone.contains(&s) { continue; }
+                self.crashes[id].gone.push(s); self.counters.hauled_away += 1;
+                self.op(op::FREE, s, 0, 0); self.in_crash.remove(&s); self.wrecks.remove(&s);
+                if self.crashes[id].stranded { self.counters.towed += 1; self.release(s, "towed"); } else { self.counters.cleared += 1; self.release(s, "cleared"); }
+            }
+            let wr = &self.wrecks; self.tows.retain(|s, _| wr.contains_key(s));
+        }
         if self.active.is_empty() { return; }
         // the JS loop runs over activeCrashes (unchanged until the end: _blockRemove searches it), keeping a new list
         let orig = self.active.clone(); let mut keep = Vec::new();

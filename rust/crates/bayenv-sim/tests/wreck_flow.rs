@@ -171,3 +171,51 @@ fn single_lane_squeeze_after_minutes() {
     let d: Vec<f64> = (0..200).map(|k| bayenv_sim::contacts::full_squeeze_delay(120.0, k, 25200.0 + k as f64)).collect();
     assert!(d.iter().all(|x| (120.0..=300.0).contains(x)) && d.iter().cloned().fold(0.0, f64::max) > 280.0 && d.iter().cloned().fold(1e9, f64::min) < 140.0);
 }
+
+/// gradual_tow: car B at 12 m/s into car A standing on `route` at s 250 (lane `lane`); returns per step after the
+/// squeeze the wrecks' (max lateral move in a step, s since the squeeze when no tow is left: every wreck on the shoulder or hauled away, final lats, hauled)
+fn tow_run(opts: SimOpts, world: &str, route: &[i32], lane: i32) -> (f64, f64, Vec<f64>, u64) {
+    let g = common::shared_world(world).unwrap();
+    let mut sim = sim_with(&g, opts);
+    let a = place(&mut sim, route, 250.0, lane, 0.0);
+    let b = place(&mut sim, route, 200.0, lane, 12.0);
+    let (mut sq_t, mut max_move, mut settled): (Option<f64>, f64, Option<f64>) = (None, 0.0, None);
+    let mut prev: Vec<f32> = vec![sim.vs.lat[a], sim.vs.lat[b]];
+    for _ in 0..(20.0 * 60.0 / 0.05) as usize {
+        if sim.vs.state[a] == STATE_DRIVING { sim.actions[a] = Some(Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 1.0 }); }
+        if sim.vs.state[b] == STATE_DRIVING { sim.actions[b] = Some(Action { steer: Some(0.0), steer_rate: None, gas: 0.2, brake: 0.0 }); }
+        sim.step();
+        let sq = sim.crashes.iter().any(|r| r.scene && r.is_crash && r.squeeze);
+        if sq && sq_t.is_none() { sq_t = Some(sim.time); }
+        let cur = vec![sim.vs.lat[a], sim.vs.lat[b]];
+        if let Some(t0) = sq_t {
+            let mut moving = false;
+            for (k, &q) in [a, b].iter().enumerate() { if sim.vs.state[q] == STATE_CRASHED { let d = (cur[k] - prev[k]).abs() as f64; max_move = max_move.max(d); if d > 1e-6 { moving = true; } } }
+            let _ = moving;
+            if sim.tows.is_empty() && settled.is_none() && sim.time - t0 > 0.5 { settled = Some(sim.time - t0); }
+            if settled.is_some() { break; }
+        }
+        prev = cur;
+    }
+    let lats = [a, b].iter().filter(|&&q| sim.vs.state[q] == STATE_CRASHED).map(|&q| sim.vs.lat[q] as f64).collect();
+    (max_move, settled.unwrap_or(f64::NAN), lats, sim.counters.hauled_away)
+}
+
+#[test]
+fn gradual_tow_slides_wrecks_off() {
+    need!(common::shared_world("road4"));
+    // a motorway (3 m shoulder): squeezed after 60 s; the JS jumps onto the shoulder, gradual_tow slides at 0.5 m/s
+    let quick = |o: SimOpts| SimOpts { squeeze_delay: 60.0, ..o };
+    let (js_move, _, js_lats, _) = tow_run(quick(SimOpts::js()), "road4", &[0], 2);
+    let (on_move, on_t, on_lats, _) = tow_run(quick(SimOpts::default()), "road4", &[0], 2);
+    eprintln!("motorway: JS max lateral jump {js_move:.2} m (final lats {js_lats:?}); gradual_tow max step {on_move:.3} m, done after {on_t:.1} s, final lats {on_lats:?}");
+    assert!(js_move > 3.0, "the JS jumps");
+    assert!(on_move <= 0.5 * 0.05 + 1e-3, "gradual_tow moves at most 0.5 m/s ({on_move:.4} m in a step)");
+    assert!((10.0..=40.0).contains(&on_t), "the tow takes 10-40 s ({on_t:.1} s)");
+    assert!(!on_lats.is_empty() && on_lats.iter().all(|&l| l < -0.9), "the wrecks end on the shoulder: {on_lats:?}");
+    // a 1-lane residential road (1 m shoulder: no room): pushed to the kerb, hauled away 30 s after the squeeze started
+    let (move1, t1, _, hauled1) = tow_run(SimOpts::default(), "road3", &[1], 0);
+    let (_, _, _, hauled_js) = tow_run(SimOpts::js(), "road3", &[1], 0);
+    eprintln!("1-lane: gradual_tow max step {move1:.3} m, gone after {t1:.1} s, hauled {hauled1} (JS hauled {hauled_js} at once)");
+    assert!(move1 <= 0.5 * 0.05 + 1e-3 && hauled1 >= 1 && (29.0..=32.0).contains(&t1), "kerb tow then haul-away after 30 s ({t1:.1} s)");
+}
