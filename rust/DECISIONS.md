@@ -1177,3 +1177,81 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   station's node (Guidance.build), the sim's stop index can be a different entry (2 cars, 0.07..0.14 %).
 - **Test:** `tests/junction_obstacle.rs` variant without the flag: maneuver rows 12 vs 11 with it (3,000 commuters
   rarely refuel in 30 min); the sweep is the measurement.
+
+## 52. Input version 4: a field of view, the queue at the next junction, and traffic far ahead (`ObsMode::V4`, obs_v4.rs `V4Encoder`)
+
+*(Numbered 52, not 51: another agent is adding entries on the wreck-flow branch at the same time. Renumber on merge if 51 stays free.)*
+
+- **Date:** 2026-11-22
+- **Problem:**
+  - Input version 3 shows a driver the 16 nearest cars (2 per 45° sector, 100 m). At 30,000–100,000 commuters,
+    car-car crashes start the gridlock, and 45 % of them are slow collisions inside junction boxes between movements
+    the sim knows conflict.
+  - In a queue, the cars on the approach behind and beside a driver fill its slots, and the car crossing the box ahead
+    is not in the list.
+  - The user: "It should have some kind of field of view and be able to vaguely sense the number of cars in front
+    of it… I can keep track of hundreds of cars in my head."
+  - Also: "looking in front of me I can see a bunch of cars and I know I need to slow down."
+- **Decision:** a new row of 1,886 floats. 0..357 is the v3 row unchanged, so a v3 net's weights carry over. Then
+  (rust/docs/obs-v4.md has the index table):
+  - **358..385, junction summary** of the next junction on my route: up to 4 conflicting approaches, ordered by
+    relative heading. Each has: cars within 60 m of its end (its box included); the nearest conflicting car's time to
+    the conflict point; whether one is already on a conflicting connector.
+  - **386..445, traffic ahead** along my route: lanes left / own / right; bins 0–50, 50–100, 100–200, 200–350,
+    350–500 m. Each bin has density, mean speed, slowest speed and coverage. These come from per-(edge, lane, 25 m)
+    integer aggregates built once per step and shared by every car: `traffic4.wgsl` atomics on the GPU,
+    `TrafficAgg` on the CPU, identical numbers. Lanes are counted from the left across edges, so a ramp lane added or
+    dropped on the right does not move me.
+  - **446..1885, bird's-eye grid**: 16 rows × 10 m (40 m behind to 120 m ahead) × 15 columns × 5 m (±37.5 m,
+    centred on my lane), rotated to my heading. Six channels: count (min(n / 3, 1)), mean relative forward and lateral
+    velocity, mean cos and sin of the heading difference, share stopped or crashed.
+    - Field of view: within 100° of my heading, or within 30 m (mirrors). No occlusion.
+    - **Same road surface:** my edge (any grade), or an edge within 150 m of road of mine whose graph distance is
+      ≤ 1.5 × the straight-line distance + 10 m, or else within 3 m of my road's height at its distance ahead.
+      Neighbourhoods are precomputed per edge: 0.1 s, 31 MB for the Bay Area.
+- **Alternatives:**
+  - raycast lidar: cannot count a queue, stops at the first car;
+  - attention over the K nearest, or a larger K: still nearest-first, with fragile top-K ties between backends;
+  - a finer grid: 2.5× the row for little gain;
+  - a fixed |dy| layer band: v3's 2.5 m misses the leader on a hill;
+  - occlusion: O(n²) per car.
+
+  The reasoning is in rust/docs/obs-v4.md.
+- **Found on the way:** the first grid had 16 columns of ±40 m, so a column boundary ran down my centre line. A car
+  straight ahead in my lane (left ≈ 0 ± 1 mm) fell into column 7 or 8 by f32 vs f64 rounding: 68 of 1,184 rows
+  differed in the 10,000-commuter sweep, the same boundary problem entry 50 fixed for the v3 sectors. With 15 columns
+  centred on me, it is gone.
+- **Tests:**
+  - `crates/bayenv-sim/tests/obs_v4_surface.rs` (CPU, real map):
+    - the Bay Bridge west span's other deck (edges 50874 over 50756, 3,510 point pairs, 14–19 m apart) is never seen,
+      and the same deck 100 m ahead is;
+    - overpasses: the other level is seen in 39 of 3,020 crossings (1.3 %), interchanges with short ramps;
+    - steep hills: 45,141 cars 60–110 m ahead and ≥ 6 m above or below are all seen (v3's rule: none);
+    - on-ramps: 1,494 merging cars, all seen.
+  - `crates/bayenv-gpu/tests/obs_v4_parity.rs`: the obs_v3_parity setup, 1,000 and 10,000 commuters.
+  - `examples/obs_sweep.rs … v4`: the CPU state imported into the GPU at density.
+
+  - Parity test result: every input within 1e-3 in all but 0–1 rows per index (10,000 commuters, step 200: 2,952 of
+    2,973 rows agree everywhere; the rest are v3 inputs 8 / 9 / 94..100, entry 42).
+  - Sweep result at 30,000 commuters, 10 min (2,584 rows; 3.1 occupied cells per row; 460 rows with a car on a
+    conflicting approach, 298 with one in the box): grid and junction blocks over 1e-3 in 1 row each. Traffic exact in
+    the 284 rows with no car spawned in the step within 550 m (the spawn queue is not imported).
+- **Cost:**
+  - GPU `perceive4` + `traffic4`: 0.73 ms per step at 10,000 cars and 8.85 ms at 100,000 (bench, scattered,
+    every car deciding every step). v3's perceive is 0.22 / 3.0 ms; the whole step goes 2.2 → 2.9 ms and
+    9.6 → 18.5 ms.
+  - CPU (14 threads): the v4 block adds 1.4–2.3 µs per car when sparse. The whole v4 row is 9 µs per car at
+    30,000-commuter density.
+  - The row is 7.5 KB, against 1.4 KB for v3.
+- **Training side** (private trainer, not changed here):
+  - `brain/src/net3.rs` calls its 363-float rows (v3 + heading preview + steer delay, `EXTRA4`) "obs v4". That is not
+    this row; rename one of them.
+  - `make_lane_w` picks `ObsMode::V3` for `w >= OBS3`. It needs `ObsMode::V4` for `w >= OBS4`.
+  - The net to add: a small CNN on the 6 × 16 × 15 grid: conv 3×3 6→16, conv 3×3 stride 2 16→32, conv 3×3
+    stride 2 32→32, flatten 512 → 64. The 88 junction and traffic floats go straight into the trunk, next to the
+    v3 trunk input (raw 102 + pooled bodies), with zero-initialised columns, so a widened v3 net starts out driving
+    exactly as before.
+  - The grid is already in [−1, 1]. Standardise it per channel, not per input.
+  - Read the rows as f16 (`ObsFmt::F16`): 754 MB per decision in f32 at 100,000 cars.
+- **On camera:** "It used to see sixteen cars. Now it sees the street: every car in a hundred and twenty metres, which
+  way they're going, how many are queued at the next light, and the brake lights half a kilometre down the freeway."

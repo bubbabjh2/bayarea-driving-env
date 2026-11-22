@@ -546,7 +546,14 @@ impl V2Encoder {
     /// encode_batch_teacher with rows of `width` floats: OBS2 (the v2 vector) or obs::OBS3 (input version 3, the v2
     /// vector in 0..69 then crate::obs_v3::v3_tail; see obs_v3.rs).
     pub(crate) fn encode_rows(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32], width: usize, near: Option<&mut [Near]>, teacher: Option<&mut [TeacherObs]>) {
-        assert!(width == OBS2 || width == crate::obs::OBS3);
+        self.encode_rows_x(sim, slots, out, width, near, teacher, None)
+    }
+    /// encode_rows with rows wider than obs::OBS3 (input version 4, obs_v4.rs): `extra(sim, slot, row)` writes the rest
+    /// of each row after the v3 part, in the same (parallel) job.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_rows_x(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32], width: usize, near: Option<&mut [Near]>, teacher: Option<&mut [TeacherObs]>,
+        extra: Option<&(dyn Fn(&Sim, usize, &mut [f32]) + Sync)>) {
+        assert!(width == OBS2 || width == crate::obs::OBS3 || (width > crate::obs::OBS3 && extra.is_some()));
         assert!(out.len() >= slots.len() * width);
         let mut scratch: Vec<Near> = Vec::new();
         let (near, want): (&mut [Near], bool) = match near {
@@ -571,6 +578,7 @@ impl V2Encoder {
             observe_one_ro(me, i, &mut o, None);
             encode_core(st, me, i, &o, row, if want { Some(nr) } else { None }, if want_t { Some(tr) } else { None });
             if width != OBS2 { crate::obs_v3::v3_tail(st, nav, me, i, &o, row); }
+            if let Some(x) = extra { x(me, i, row); }
             o.yield_write
         };
         let writes: Vec<Option<i32>> = if me.opts.parallel && slots.len() >= 128 {

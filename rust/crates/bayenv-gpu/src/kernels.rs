@@ -65,6 +65,8 @@ pub const HOST_SOURCES: &[(&str, &str)] = &[
     ("model_perceive", include_str!("../kernels/model_perceive.wgsl")),
     ("model_junction", include_str!("../kernels/model_junction.wgsl")),
     ("heading_preview", include_str!("../kernels/heading_preview.wgsl")),
+    ("perceive4", include_str!("../kernels/perceive4.wgsl")),
+    ("traffic4", include_str!("../kernels/traffic4.wgsl")),
 ];
 
 /// Lane-list-order variant of a per-car kernel (kernels/sorted.wgsl): the entry `entry` of `src` becomes the

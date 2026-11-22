@@ -253,7 +253,7 @@ impl GpuOptions {
         kernels::ModelFixes { cpu_connector_join: self.cpu_connector_join, contact_tangent: self.contact_tangent, wreck_real_mass: self.wreck_real_mass,
             curvature_dynamics: self.curvature_dynamics, wreck_end_stop: self.wreck_end_stop, contact_episodes: self.contact_episodes, connector_barrier: self.connector_barrier, box_barrier: self.box_barrier,
             brake_hold: self.brake_hold, heavy_brakes: self.heavy_brakes, barrier_soft_push: self.barrier_soft_push, impact_reverse: self.impact_reverse, spawn_clearance: self.spawn_clearance,
-            static_hold: self.static_hold, idle_creep: self.idle_creep, mountable_kerbs: self.mountable_kerbs, hill_rollback: self.hill_rollback, obs_after_step: self.obs_after_step, guide_in_box: self.guide_in_box, obs_ring_fix: self.obs_ring_fix, junction_obstacle: self.junction_obstacle, waits_prev_step: self.waits_prev_step && self.deterministic_leaders, box_standstill: self.box_standstill, lane_end_into: self.lane_end_into, junction_cand_cap: self.junction_cand_cap, sense_list_behind: self.sense_list_behind && self.obs_after_step, guide_odometer: self.guide_odometer && self.obs != ObsMode::V3, sector_snap: self.sector_snap, guide_stop_spawn: self.guide_stop_spawn && self.obs != ObsMode::V3, lane_drop_hop: self.lane_drop_hop, steer_delay_steps: if self.steer_delay < 0.0 { None } else { Some(jsmath::round(self.steer_delay / self.dt) as u32) } }
+            static_hold: self.static_hold, idle_creep: self.idle_creep, mountable_kerbs: self.mountable_kerbs, hill_rollback: self.hill_rollback, obs_after_step: self.obs_after_step, guide_in_box: self.guide_in_box, obs_ring_fix: self.obs_ring_fix, junction_obstacle: self.junction_obstacle, waits_prev_step: self.waits_prev_step && self.deterministic_leaders, box_standstill: self.box_standstill, lane_end_into: self.lane_end_into, junction_cand_cap: self.junction_cand_cap, sense_list_behind: self.sense_list_behind && self.obs_after_step, guide_odometer: self.guide_odometer && !self.obs.v3_rows(), sector_snap: self.sector_snap, guide_stop_spawn: self.guide_stop_spawn && !self.obs.v3_rows(), lane_drop_hop: self.lane_drop_hop, steer_delay_steps: if self.steer_delay < 0.0 { None } else { Some(jsmath::round(self.steer_delay / self.dt) as u32) } }
     }
     /// Every model fix off: the JS kernels (oracle checks, legacy checkpoints).
     pub fn js_model(mut self) -> GpuOptions {
@@ -417,6 +417,8 @@ pub struct GpuSim {
     io_host: Vec<u32>,
     /// opts.fast_search and the world's polylines allow it (checked at creation)
     fast_search_ok: bool,
+    /// obs v4: traffic buckets (kernels/traffic4.wgsl) and the offset of their table in `v4tab`
+    pub v4_tb_n: usize, v4_tb_off: usize,
     /// stages(): build the JS dispatch list (peek_stages)
     js_stages: bool,
     /// timestamp profiler (opts.profile)
@@ -517,7 +519,7 @@ impl GpuSim {
             gpu.storage("scanDummy", 16, None, wgpu::BufferUsages::empty());
             (fast_levels(&mut gpu, "fscan", n_counts), fast_levels(&mut gpu, "fhscan", t_size + 1))
         } else { (Vec::new(), Vec::new()) };
-        let v3 = opts.obs == ObsMode::V3;
+        let v3 = opts.obs.v3_rows();
         gpu.storage("inputs", (cap * obs_size * 4 + if v3 { cap * L::LH_W * 4 } else { 0 }) as u64, None, wgpu::BufferUsages::empty());
         gpu.storage("actions", (cap * 3 * 4) as u64, None, wgpu::BufferUsages::empty());
         let n_agents = cap;
@@ -531,7 +533,20 @@ impl GpuSim {
         gpu.buffer("largs", 64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST, Some(bytemuck::cast_slice(&[1u32, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0])));
         gpu.uniform("listArgsP", 16); gpu.write("listArgsP", bytemuck::cast_slice(&[blob.k as u32, cap as u32, 0, 0]), 0);
         gpu.storage("cflag", (cap * 8) as u64, None, wgpu::BufferUsages::empty());
-        gpu.storage("jobst", (cap * 8) as u64, None, wgpu::BufferUsages::empty());   // junction_obstacle (kernels/model_jyield.wgsl); bound by the patched sense kernel
+        gpu.storage("jobst", (cap * 8) as u64, None, wgpu::BufferUsages::empty());
+        // obs v4 (bayenv-sim obs_v4.rs V4Tables, uploaded as is): [E + 1 neighbourhood starts | words | E x (bucket start,
+        // buckets per lane)]; tbk = 3 words per traffic bucket
+        let (v4_tb_n, v4_tb_off) = if opts.obs == ObsMode::V4 {
+            let gr = &world.graph;
+            let t = bayenv_sim::obs_v4::V4Tables::build(gr.node_count, gr.edge_count, |e| (gr.from[e] as usize, gr.to[e] as usize, gr.length[e], (gr.lanes[e] as usize).max(1)));
+            let mut w: Vec<u32> = Vec::with_capacity(t.nb_start.len() + t.nb_words.len() + 2 * gr.edge_count);
+            w.extend_from_slice(&t.nb_start); w.extend_from_slice(&t.nb_words);
+            let off = w.len();
+            for e in 0..gr.edge_count { w.push(t.tb_start[e]); w.push(t.tb_per_lane[e]); }
+            gpu.storage("v4tab", (w.len() * 4) as u64, Some(bytemuck::cast_slice(&w)), wgpu::BufferUsages::empty());
+            gpu.storage("tbk", (t.tb_n.max(1) * 12) as u64, None, wgpu::BufferUsages::empty());
+            (t.tb_n, off)
+        } else { (0, 0) };   // junction_obstacle (kernels/model_jyield.wgsl); bound by the patched sense kernel
         if opts.heading_preview {
             gpu.storage("hpreview", (cap * 16) as u64, None, wgpu::BufferUsages::empty());
             // kernels/heading_preview.wgsl hpdir: per lane-geometry vertex, the f64 angle of the chord to the next vertex
@@ -552,7 +567,7 @@ impl GpuSim {
             refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
             counters: Counters::default(), gpu_stats: [0; 64], events: Vec::new(), closed_key: None, closed_n: 0, closed_edges: Vec::new(),
             edge_speed_ema: HashMap::new(), edge_speed_order: Vec::new(), traffic_penalty: HashMap::new(), penalty_order: Vec::new(), pending_penalty: None, next_traffic: -1e9,
-            router: None, packer: None, out_staging: None, half: None, rec: Default::default(), rec_mark: 0, missed_pending: Vec::new(), pending: None, staging, io_host: vec![0; io_words], profiler: None, js_stages: false, fast_search_ok: false, x: Default::default(), blob, gpu, opts,
+            router: None, packer: None, out_staging: None, half: None, rec: Default::default(), rec_mark: 0, missed_pending: Vec::new(), pending: None, staging, io_host: vec![0; io_words], profiler: None, js_stages: false, fast_search_ok: false, v4_tb_n, v4_tb_off, x: Default::default(), blob, gpu, opts,
         };
         if !use_j { sim.blob.j_m = None; }
         if sim.opts.fast_search { sim.fast_search_ok = sim.polylines_monotone(); if !sim.fast_search_ok { eprintln!("bayenv-gpu: fast_search off (an edge / connector polyline has decreasing cumulative distance)"); } }
@@ -574,7 +589,7 @@ impl GpuSim {
 
     fn compile(&mut self) -> Result<(), String> {
         if self.opts.deterministic_contacts && self.cap > 131072 { return Err(format!("deterministic_contacts needs capacity <= 131072 (contact keys use i + j < 2^18), got {}", self.cap)); }
-        let mut specs = kernels::specs(self.has_junctions(), self.opts.obs == ObsMode::V3);
+        let mut specs = kernels::specs(self.has_junctions(), self.opts.obs.v3_rows());
         for sp in specs.iter_mut() { sp.file = self.kernel_file(sp.file); }
         // compile in parallel (naga + Metal pipeline creation), results in spec order
         let gpu = &self.gpu; let obs = self.opts.obs; let cap = self.cap;
@@ -604,6 +619,13 @@ impl GpuSim {
         { let code = crate::defines::prefix(self.opts.obs, self.cap) + &kernels::load("common") + "\n" + kernels::host_raw("step_mark");
           self.k.insert("stepMark", self.gpu.kernel("stepMark", &code, "stepMark")?); }
         self.k.insert("collided", self.gpu.kernel("collided", kernels::host_raw("collided"), "main")?);
+        if self.opts.obs == ObsMode::V4 {
+            let pre = crate::defines::prefix(self.opts.obs, self.cap) + &format!("const V4_TB_OFF: u32 = {}u;\nconst V4_TB_N: u32 = {}u;\n", self.v4_tb_off, self.v4_tb_n);
+            for (l, f, e) in [("traffic4.clear", "traffic4", "tclear"), ("traffic4.count", "traffic4", "tcount"), ("perceive4", "perceive4", "main")] {
+                let code = pre.clone() + &kernels::resolve_includes(kernels::host_raw(f));
+                self.k.insert(l, self.gpu.kernel_with(l, &code, e, self.opts.zero_init_workgroup)?);
+            }
+        }
         if self.opts.heading_preview {
             let code = crate::defines::prefix(self.opts.obs, self.cap) + &kernels::resolve_includes(kernels::host_raw("heading_preview"));
             self.k.insert("headingPreview", self.gpu.kernel_with("headingPreview", &code, "main", self.opts.zero_init_workgroup)?);
@@ -638,6 +660,7 @@ impl GpuSim {
             ("telemetry", "telemetry"), ("ctl", "ctl"), ("CA", "contactArgsP"), ("CC", "collidedP"), ("vehw", "veh"), ("cflag", "cflag"), ("LA", "listArgsP"), ("largs", "largs"), ("cargs", "cargs"), ("hcounts", "hcounts"), ("hstarts", "hcounts"), ("hitems", "hitems"), ("hidx", "hidx"), ("contacts", "contacts")] { r.insert(k, b(n)); }
         if self.opts.heading_preview { r.insert("hpreview", b("hpreview")); r.insert("hpdir", b("hpdir")); }
         r.insert("jobst", b("jobst"));
+        if self.opts.obs == ObsMode::V4 { r.insert("v4tab", b("v4tab")); r.insert("tbk", b("tbk")); }
         r
     }
 
@@ -844,7 +867,8 @@ impl GpuSim {
         if f.policy {
             if !after {
                 if self.opts.obs != ObsMode::None { stage = "sense"; push!("sense", "sense", g(cap as usize, 128)); }
-                if self.opts.obs == ObsMode::V3 { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
+                if self.opts.obs.v3_rows() { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
+                if self.opts.obs == ObsMode::V4 { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
             }
             if !js { stage = "collided"; push!("collided", "collided", g(cap as usize, 256)); }
             stage = "act"; push!("act", "act", g(cap as usize, 128));
@@ -858,7 +882,8 @@ impl GpuSim {
                 push!("junction.yield", "junction.yield", g(cap as usize, 128));
             }
             if self.opts.obs != ObsMode::None { stage = "sense"; push!("sense", "sense", g(cap as usize, 128)); }
-            if self.opts.obs == ObsMode::V3 { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
+            if self.opts.obs.v3_rows() { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
+                if self.opts.obs == ObsMode::V4 { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
         }
         d
     }
@@ -1334,7 +1359,7 @@ impl GpuSim {
     /// LH_OFF + slot * LH_W: spawnTime tag, n, head, lastLeader, sinceChange, g[20], r[20]) from bayenv-sim's
     /// LeaderHistory, so an imported car's history inputs continue the CPU's instead of starting empty.
     pub fn import_leader_history(&mut self, recs: &[(usize, [f32; 45])]) {
-        if self.opts.obs != ObsMode::V3 { return; }
+        if !self.opts.obs.v3_rows() { return; }
         for (slot, r) in recs {
             if *slot >= self.cap { continue; }
             self.gpu.write("inputs", bytemuck::cast_slice(&r[..]), ((self.cap * self.obs_size + slot * L::LH_W) * 4) as u64);

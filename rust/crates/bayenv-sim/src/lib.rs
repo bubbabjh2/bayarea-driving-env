@@ -23,5 +23,6 @@ pub mod harness;
 pub mod obs;
 pub mod obs_v2;
 pub mod obs_v3;
+pub mod obs_v4;
 pub mod vec_env;
 pub mod fx;

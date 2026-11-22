@@ -1036,7 +1036,7 @@ impl GpuSim {
         let start = start_time.unwrap_or(self.opts.start_time);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         for k in ["veh", "ring", "agents", "queue", "laneClaim", "claim", "telemetry", "ctl"] { enc.clear_buffer(&self.gpu.get(k), 0, None); }
-        if self.opts.obs == crate::defines::ObsMode::V3 { enc.clear_buffer(&self.gpu.get("inputs"), (self.cap * self.obs_size * 4) as u64, Some((self.cap * L::LH_W * 4) as u64)); }
+        if self.opts.obs.v3_rows() { enc.clear_buffer(&self.gpu.get("inputs"), (self.cap * self.obs_size * 4) as u64, Some((self.cap * L::LH_W * 4) as u64)); }
         enc.clear_buffer(&self.gpu.get("world"), (self.blob.off.eb as usize * 4) as u64, Some((self.blob.e * 4) as u64));
         self.gpu.queue.submit([enc.finish()]);
         let mut hidden = vec![0f32; self.cap * 4]; for j in (1..hidden.len()).step_by(4) { hidden[j] = -1000.0; }
