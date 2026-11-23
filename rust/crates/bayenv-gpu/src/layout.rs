@@ -38,6 +38,8 @@ pub mod flag {
     pub const DISABLED: u32 = 1024; pub const WALL: u32 = 2048; pub const WALL_PREV: u32 = 4096; pub const NEW: u32 = 8192;
     /// GPU only (GpuOptions::guide_stop_spawn): the refuel route came from a plan requested while driving, so the v2 guidance shows its stop
     pub const GUIDE_STOP: u32 = 16384;
+    /// GPU only (GpuOptions::gradual_tow, kernels/wreck_flow_tow.wgsl): a wreck sliding to the shoulder; TOW_KERB: to the kerb (no shoulder room)
+    pub const TOW: u32 = 32768; pub const TOW_KERB: u32 = 65536;
 }
 pub mod feat { pub const LANECHANGE: u32 = 1; pub const ACCIDENTS: u32 = 2; pub const FUEL: u32 = 4; pub const COLLISIONS: u32 = 8; pub const YIELD: u32 = 16; pub const POLICY: u32 = 32; pub const ZIPFIX: u32 = 64; pub const EMPTY: u32 = 128; }
 pub mod ev {

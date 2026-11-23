@@ -46,7 +46,7 @@ pub fn fixtures_meta() -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(d.join("fixtures.json")).ok()?).ok()
 }
 
-/// A fresh (owned, mutable) copy of fixture world `name`: synth | synth40 | road3 | road30k | surfcar | ctl.
+/// A fresh (owned, mutable) copy of fixture world `name`: synth | synth40 | road3 | road4 | road30k | surfcar | ctl.
 pub fn load_world(name: &str) -> Option<World> {
     let d = fixture_dir()?;
     Some(World::load(d.join(name).join("world.pack").to_str().unwrap()))

@@ -257,7 +257,7 @@ impl Sim {
         self.crashes.push(crate::sim::Scene { id, time: self.time, cause: "breach", severity, is_crash: true, scene: false, vehicles: vec![i], commuters: vec![self.vs.commuter[i]],
             edge: e, s: f(self.vs.s[i]), lane_mask: 0, lanes_blocked: 0, x: c.px, z: c.pz, y: deck_y, block_start: self.time, block_end: self.time, clear_end: self.time,
             squeeze_at: 0.0, squeeze: false, response: crate::sim::Response::Cleared, permanent: false, gone: vec![i], delta_v_kmh: vec![dv_kmh], closing: vn, disabled: vec![i],
-            crash_type: "barrier breach".into(), maneuver: "" });
+            crash_type: "barrier breach".into(), maneuver: ""});
         let fall = Fall {
             slot: i, commuter: self.vs.commuter[i], type_idx: self.vs.type_idx[i], hl: f(self.vs.hl[i]), hw: f(self.vs.hw[i]), mass: m,
             area: 2.0 * f(self.vs.hw[i]) * BODY_HEIGHT[(self.vs.type_idx[i] as usize).min(3)], edge: e, time: self.time, step: self.step_count,

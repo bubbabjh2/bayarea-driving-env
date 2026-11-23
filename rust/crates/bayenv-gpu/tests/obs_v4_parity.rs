@@ -42,14 +42,14 @@ struct Diff { cells: usize, jn: usize, jn_cars: usize, ta: usize, rows: usize, p
 fn run(w: &Arc<bayenv_world::World>, n: usize, steer_delay: f64, checks: &[usize]) -> Option<Vec<(usize, Diff)>> {
     let data = Path::new("../../../data");
     let cap = (n + 1023) / 1024 * 1024;
-    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::V4, refuel_budget_ms: f64::INFINITY, ..Default::default() };
+    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::V4, refuel_budget_ms: f64::INFINITY, skip_stale_departures: false, ..Default::default() };
     o.steer_delay = steer_delay;
     assert!(o.obs_after_step);
     let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("obs_v4_parity: no GPU ({e}): not run"); return None } };
     gpu.set_population(Arc::new(GpuPopulation::generate(w, n, 42.0, true).unwrap()), true);
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", n, 42.0, Some(data)).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = 0.05; opts.seed = 42.0; opts.steer_delay = steer_delay;
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.dt = 0.05; opts.seed = 42.0; opts.steer_delay = steer_delay;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(START), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw.clone(), pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let mut enc = bayenv_sim::obs_v4::V4Encoder::new(&sw);

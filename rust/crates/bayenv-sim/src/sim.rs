@@ -23,6 +23,8 @@ pub const PLAN_LOOKAHEAD: f64 = 60.0;
 
 /// SimOpts::steer_delay default (s)
 pub const STEER_DELAY: f64 = 0.15;
+/// skip_stale_departures: a trip departing more than this long (s) before the run's start is not run
+pub const STALE_DEPART: f64 = 5.0;
 
 /// SIM_DEFAULTS (the step-relevant keys).
 #[derive(Clone, Debug)]
@@ -36,6 +38,47 @@ pub struct SimOpts {
     pub default_action: Action,
     pub fuel_cfg: crate::fuel::FuelCfg,
     pub slot_pool: usize,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a crash scene blocks only the lanes its wrecks cover by
+    /// at least half the lane width (the JS: every lane the footprint touches, lane_lo..lane_hi, so a spun car astride a
+    /// lane line closed two or three lanes).
+    pub wreck_lane_core: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a wreck is an obstacle in a lane next to the ones it
+    /// blocks only for a car whose body it overlaps laterally (with WRECK_SIDE_MARGIN): a car that fits past goes past
+    /// (the JS: every car in any lane the wreck's footprint touches stops behind it).
+    pub wreck_side_pass: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): a lane blocked by a scene ahead is a lane end (leader
+    /// -2, obs lane-end distance / side toward the nearest open lane), so cars merge out early instead of stopping at the wreck.
+    pub scene_lane_end: bool,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): the squeeze past a scene that closes every lane starts
+    /// after `full_squeeze_delay` (2-5 min: shoulder / opposite lane / waved through) instead of `squeeze_delay`.
+    pub single_lane_squeeze: bool,
+    /// see `single_lane_squeeze` (s; per scene in [delay, 2.5 x delay] from a hash of the scene id)
+    pub full_squeeze_delay: f64,
+    /// Wreck flow (DECISIONS.md 51; default ON, false = the JS): the deadlock breaker (`deadlock_break` > 0) also acts for
+    /// policy / brain cars, after `deadlock_break` s of standstill (the JS: built-in drivers only, after 20 s); default
+    /// `deadlock_break` 30 s (the JS: 0, off).
+    pub deadlock_policy: bool,
+    /// Wreck flow (DECISIONS.md 52; default ON, false = the JS): a wreck moved off the lanes (squeeze, block end) is
+    /// towed / pushed there at walking pace (contacts::TOW_SPEED lateral, straightening at TOW_YAW) instead of jumping
+    /// onto the shoulder; where there is no shoulder room it is pushed to the kerb and hauled away TOW_HAUL s after the start.
+    pub gradual_tow: bool,
+    /// Junction flow (DECISIONS.md 55; default ON, false = the JS): the junction-conflict observation (obs 65..67 and the
+    /// own-ahead obstacle of obs v2) leaves out a stopped conflicting car that waits for me (obs.rs junction_yields_to_me:
+    /// I am nearer the conflict point, or as near and the lower slot), so two cars waiting for each other do not both stop for ever.
+    pub junction_priority: bool,
+    /// Junction flow (DECISIONS.md 57; default ON, false = the JS; with junction_priority): inputs 65..67 (the junction
+    /// conflict a policy reads) leave out the stopped car that waits for me too: the drivers stop on 65 / 67 themselves, so
+    /// leaving it out of the own-ahead injection alone did not release the pair.
+    pub junction_priority_inputs: bool,
+    /// Junction flow (DECISIONS.md 57; default ON, false = the JS): a car that crossed a signal's stop line stays inside
+    /// that intersection (its cluster's other stop lines are not its control) while in a junction box or slow (< 2 m/s);
+    /// the JS dropped that after 15 s, so a car held in the box saw its own intersection's inner stop line ahead.
+    pub control_past_stop: bool,
+    /// Demand (DECISIONS.md 56; default ON, false = the JS): a run that starts after the population's first departures
+    /// (07:00) does not release every trip that departed before the start in its first step (~15.7k cars at 07:00:00 at
+    /// 100k commuters, twice the busiest real 15 min): trips departing more than STALE_DEPART s before the start are
+    /// skipped (counted in Counters::stale_departures; their commuters stay unfinished).
+    pub skip_stale_departures: bool,
     /// run the per-car physics of a step on the rayon pool (results identical; worth it above ~1k moving cars)
     pub parallel: bool,
     /// Model fix (default ON; false = the JS, required for JS-oracle checks, see [`SimOpts::js`]): re-plan a missed turn at the missed-exit event (connector entry) with the
@@ -167,7 +210,7 @@ impl SimOpts {
         steer_delay_steps: if self.steer_delay < 0.0 { -1 } else { jm::round(self.steer_delay / self.dt) as i32 } } }
     /// The JS sim's model (oracle checks, trace_check / v2_check, JS-port tests): Default with the model fixes off
     /// (replan_at_missed_event = false). Checkpoints trained on the JS CPU sim saw this model.
-    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, ..SimOpts::default() } }
+    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, gradual_tow: false, junction_priority: false, junction_priority_inputs: false, control_past_stop: false, skip_stale_departures: false, ..SimOpts::default() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +222,8 @@ impl Default for SimOpts {
             touch_kmh: 1.0, layer_gap: 2.5, stuck_timeout: 1800.0, pass_wrecks: false, spawn_blocked_timeout: f64::INFINITY,
             cell_size: 25.0, table_bits: 18, leader_lookahead: 250.0, merge_lookahead: 80.0, lane_end_lookahead: 450.0, control_lookahead: 250.0,
             reroute: true, reroute_sight: 2000.0, squeeze_delay: 900.0, squeeze_speed: 3.0, density_interval: 60.0, path_sight: 0.0,
-            deadlock_break: 0.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
-            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
+            deadlock_break: 30.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
+            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, junction_priority: true, junction_priority_inputs: true, control_past_stop: true, skip_stale_departures: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
     }
 }
 
@@ -222,6 +265,8 @@ pub struct Counters {
     pub stuck: u64, pub spawn_moved: u64, pub no_route: u64, pub cleared: u64, pub secondary_crashes: u64, pub minor_contacts: u64, pub touches: u64, pub disabling_crashes: u64,
     pub repeat_contacts: u64, pub pull_overs: u64, pub towed_to_shoulder: u64, pub stranded: u64, pub towed: u64, pub refuel_planned: u64, pub refuelled: u64,
     pub refuel_plan_failed: u64, pub forced_spawns: u64, pub signal_violations: u64, pub stop_violations: u64, pub missed_exits: u64, pub reroutes: u64,
+    /// skip_stale_departures: trips that departed before the start (more than STALE_DEPART s), not run
+    pub stale_departures: u64,
     pub reroute_failed: u64, pub wreck_passes: u64, pub deadlock_breaks: u64, pub hauled_away: u64,
     pub by_severity: HashMap<&'static str, u64>, pub stuck_by: HashMap<&'static str, u64>,
 }
@@ -334,6 +379,8 @@ pub struct Sim {
     pub(crate) touch_ep: HashMap<i64, (f64, f64)>, pub(crate) touch_ep_now: HashMap<i64, (f64, f64)>,
     /// impact_reverse: backward speed of driving cars from this step's contacts (applied if the car is disabled)
     pub(crate) reverse_stash: HashMap<usize, f64>,
+    /// gradual_tow: wrecks sliding to the shoulder / kerb: (slot, scene, start time, kerb = no shoulder room: hauled away)
+    pub tows: Vec<(usize, usize, f64, bool)>,
     pub(crate) yield_by: Option<Vec<i32>>,
     pub(crate) creep_until: Vec<f64>, pub(crate) creep_ignore: Vec<i32>,
     pub(crate) edge_speed: HashMap<i32, f64>,
@@ -413,7 +460,7 @@ impl Sim {
             trips, trip_ptr: 0, pending: Vec::new(), lot: Vec::new(), crashes: Vec::new(), active: Vec::new(), edge_crashes: HashMap::default(), edge_has_crash: vec![0; ne],
             counters: Counters::default(), accum: Accum::default(), live: Live::default(), density: Density::default(), obstacle_rng: None, brake_every: (15.0, 40.0),
             spawned_keys: HashSet::default(), spawn_dirty: HashSet::default(), plan_prefetch: HashMap::default(), plan_horizon: f64::NEG_INFINITY, phase_a: Vec::new(), indexed: Vec::new(), pair_event: HashMap::default(), stuck_labelled: HashMap::default(), conn_cars: Default::default(), node_conn: Default::default(),
-            passers: Default::default(), conflict_with: HashMap::default(), off_lane: Default::default(), touch: HashSet::default(), barrier_touch: HashSet::default(), barrier_now: HashSet::default(), barrier_dbg: None, barrier_ep: HashMap::default(), barrier_ep_now: HashMap::default(), touch_ep: HashMap::default(), touch_ep_now: HashMap::default(), reverse_stash: HashMap::default(),
+            passers: Default::default(), conflict_with: HashMap::default(), off_lane: Default::default(), touch: HashSet::default(), barrier_touch: HashSet::default(), barrier_now: HashSet::default(), barrier_dbg: None, barrier_ep: HashMap::default(), barrier_ep_now: HashMap::default(), touch_ep: HashMap::default(), touch_ep_now: HashMap::default(), reverse_stash: HashMap::default(), tows: Vec::new(),
             yield_by: None, creep_until: Vec::new(), creep_ignore: Vec::new(), edge_speed: HashMap::default(), traffic_penalty: None,
             last_reroute: HashMap::default(), next_traffic: 0.0, next_reroute: 0.0, next_density: start, edge_count_scratch: vec![0; ne], fwy, fwy_lane_km,
             near_buf: Vec::new(), static_obstacles: Vec::new(), obstacles: Vec::new(), profile: std::env::var("BAYENV_PROFILE").is_ok(), phase_ns: [0; 10], sub_ns: [0; 12], events: StepEvents::default(), event_log: Vec::new(), p2_reruns: 0, collided_last: Vec::new(), batch_policy: None, falls: Vec::new(), ground: None,
@@ -478,6 +525,9 @@ impl Sim {
         let tl = std::time::Instant::now();
         if !self.lot.is_empty() { self.leave_stations(); }
         // the pending trips, then the trips due now, in JS order (failures stay pending, in that order)
+        if self.opts.skip_stale_departures && self.step_count == 1 {   // (the first step: step_count counts it already)
+            while self.trip_ptr < self.trips.len() && self.trips[self.trip_ptr].depart < self.time - STALE_DEPART { self.trip_ptr += 1; self.counters.stale_departures += 1; }
+        }
         let mut batch = std::mem::take(&mut self.pending);
         let n_pending = batch.len();
         while self.trip_ptr < self.trips.len() && self.trips[self.trip_ptr].depart <= self.time { batch.push(self.trips[self.trip_ptr]); self.trip_ptr += 1; }

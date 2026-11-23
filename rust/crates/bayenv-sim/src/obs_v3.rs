@@ -119,10 +119,10 @@ pub fn gpu_neighbours(sim: &Sim, i: usize, o: &Obs, row: &mut [f32]) {
     // junction-conflict obstacle into the own-ahead slot, as obs v2 (obs_v2.rs encode_core / adjust.js junctionObs)
     if sim.opts.v3_junction_obstacle {
         let jn = &o.junction;
-        if jn.distance < 1e8 {
-            let my_t = (jn.distance + vs.length[i] as f64) / v.max(1.0);
-            if jn.stopped || jn.time_to_conflict < my_t + 2.0 {
-                let gap = (jn.distance - 2.0).max(0.0);
+        if jn.ob_distance < 1e8 {
+            let my_t = (jn.ob_distance + vs.length[i] as f64) / v.max(1.0);
+            if jn.ob_stopped || jn.ob_ttc < my_t + 2.0 {
+                let gap = (jn.ob_distance - 2.0).max(0.0);
                 if gap < RANGE && gap / RANGE < row[NEIGHBOR_OFFSET] as f64 { row[NEIGHBOR_OFFSET] = (gap / RANGE) as f32; row[NEIGHBOR_OFFSET + 1] = rel as f32; }
             }
         }

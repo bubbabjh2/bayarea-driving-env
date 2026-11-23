@@ -473,6 +473,10 @@ impl GpuSim {
         trips.sort_by(|&a, &b| (dep(a) as f64 - dep(b) as f64).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
         self.x.trip_depart = trips.iter().map(|&k| dep(k)).collect();
         self.x.trips = trips; self.x.trip_ptr = 0;
+        if self.opts.skip_stale_departures {
+            // skip_stale_departures (bayenv-sim Sim::spawn): not every trip that departed before the start in the first frame
+            while self.x.trip_ptr < self.x.trips.len() && (self.x.trip_depart[self.x.trip_ptr] as f64) < self.time - bayenv_sim::sim::STALE_DEPART { self.x.trip_ptr += 1; self.counters.stale_departures += 1; }
+        }
         self.x.fuel_left = vec![-1.0; n]; self.x.outcome = vec![0; n];
         self.x.table = None; self.x.arena = None;
         self.x.pop = Some(pop);
@@ -818,7 +822,7 @@ impl GpuSim {
         let slot = self.write_car(e, &[e as i32], s, lat, conn, state::CRASHED, 0.0, None, ty)?;
         let g = &self.world.graph;
         let ln = jsmath::max(0.0, jsmath::min(g.lanes[e] as f64 - 1.0, (lat / self.lane_w(e, jsmath::min(g.length[e], jsmath::max(0.0, s)))).floor())) as u32;
-        self.wrecks.insert(slot, Wreck { lo: ln, hi: ln, ty: 0, edge: e as u32, s });
+        self.wrecks.insert(slot, Wreck { lo: ln, hi: ln, ty: 0, edge: e as u32, s, c: ln, sh: -1.0 });
         self.in_crash.insert(slot);
         self.open_scene(&[slot], "obstacle", "wreck", 1, 1e9, 1e9, false, &[slot]);
         Some(slot)
@@ -941,7 +945,7 @@ impl GpuSim {
             self.gpu.write("veh", bytemuck::cast_slice(&v), (slot as usize * L::VEH_WORDS * 4) as u64);
             self.gpu.write("par", bytemuck::cast_slice(&par), (slot as usize * L::PAR_WORDS * 4) as u64);
             self.slot_trip[slot as usize] = -3;
-            self.wrecks.insert(slot, Wreck { lo: lane, hi: lane, ty: 0, edge: ei as u32, s: s_pos });
+            self.wrecks.insert(slot, Wreck { lo: lane, hi: lane, ty: 0, edge: ei as u32, s: s_pos, c: lane, sh: -1.0 });
             self.in_crash.insert(slot);
             self.open_scene(&[slot], "wreck", "wreck", 1, 1e9, 1e9, false, &[slot]);
             placed += 1;

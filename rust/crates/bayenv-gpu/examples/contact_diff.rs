@@ -134,7 +134,7 @@ fn main() {
             let vs = &cpu.sim.vs;
             let od: Vec<String> = if cobs.len() >= (q + 1) * W { (0..W).filter(|&k| (cobs[q * W + k] - gobs[q * W + k]).abs() > 1e-3).map(|k| format!("{k}:{:.3}/{:.3}", cobs[q * W + k], gobs[q * W + k])).collect() } else { vec![] };
             if !od.is_empty() {
-                let mut jo = bayenv_sim::obs::JunctionObs { mouth_distance: 0.0, in_box: false, distance: 0.0, time_to_conflict: 0.0, stopped: false };
+                let mut jo = bayenv_sim::obs::JunctionObs::default();
                 bayenv_sim::obs::junction_obs(&cpu.sim, q, &mut jo);
                 let jb = gpu.gpu.read("jobst", (q * 8) as u64, 8); let jg = f32::from_le_bytes(jb[0..4].try_into().unwrap()); let js = u32::from_le_bytes(jb[4..8].try_into().unwrap());
                 println!("{step:4}   obs diff {} | cpu jn dist {:.2} ttc {:.2} stopped {} | gpu jobst {jg:.2} step {js} | cpu leader {} gap {:.2} gpu leader {} gap {:.2}", od.join(" "), jo.distance, jo.time_to_conflict, jo.stopped, vs.leader[q], vs.gap[q], st2.u(q, 20) as i32, st2.f(q, 21));
