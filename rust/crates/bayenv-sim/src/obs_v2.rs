@@ -719,8 +719,11 @@ fn encode_core(st: &mut TripState, sim: &Sim, i: usize, o: &Obs, out: &mut [f32]
         inp[LANE_END_OFFSET + 1] = if own_end < f64::INFINITY { own_side as f32 } else { 0.0 };
         let (mut junc_gap, mut left_gap, mut right_gap) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
         if jd {
-            let my_t = (jn.distance + length) / jm::max(v, 1.0);
-            if jn.stopped || jn.time_to_conflict < my_t + 2.0 { junc_gap = jm::max(0.0, jn.distance - 2.0); put(inp, 0, junc_gap); }
+            // the obstacle view (junction_priority: without the stopped cars that wait for me; else = the inputs' conflict)
+            if jn.ob_distance < f64::INFINITY {
+                let my_t = (jn.ob_distance + length) / jm::max(v, 1.0);
+                if jn.ob_stopped || jn.ob_ttc < my_t + 2.0 { junc_gap = jm::max(0.0, jn.ob_distance - 2.0); put(inp, 0, junc_gap); }
+            }
         }
         if left_exists && left_end < f64::INFINITY { left_gap = jm::max(0.0, left_end - half); put(inp, 2, left_gap); }
         if right_exists && right_end < f64::INFINITY { right_gap = jm::max(0.0, right_end - half); put(inp, 4, right_gap); }

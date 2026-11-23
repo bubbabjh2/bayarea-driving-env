@@ -314,7 +314,14 @@ impl Sim {
             let l = s.vs.leader[k];
             if l >= 0 { return l; }
             if l == -3 { if let Some(&j) = s.conflict_with.get(&k) { return j as i32; } }
-            match &s.yield_by { Some(yb) if yb.len() > k && yb[k] >= 0 => yb[k], _ => -1 }
+            match &s.yield_by { Some(yb) if yb.len() > k && yb[k] >= 0 => return yb[k], _ => {} }
+            // junction_priority (DECISIONS.md 55): no leader, but the junction-conflict obstacle a policy sees (obs v2 / v3):
+            // its car is what I wait for (loops of 3+ cars the priority rule leaves are broken here)
+            if s.opts.junction_priority && l == -1 && s.vs.flags[k] & FLAG_BRAIN != 0 {
+                let mut jo = crate::obs::JunctionObs::default(); crate::obs::junction_obs(s, k, &mut jo);
+                if jo.ob_partner >= 0 && jo.ob_stopped { return jo.ob_partner; }
+            }
+            -1
         };
         // deadlock_policy (DECISIONS.md 51): policy / brain cars too, after deadlock_break s of standstill (the JS: built-in
         // drivers only, after 20 s); a policy car that goes first sees its blocker as an obstacle CREEP_GAP_POLICY m ahead

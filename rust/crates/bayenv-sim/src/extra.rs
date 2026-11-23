@@ -141,6 +141,8 @@ impl Sim {
                     o.ctl_inside = cc.cluster_of[cc.ap_control[prev_a as usize] as usize]; o.ctl_inside_t = r32(self.time);
                 }
             }
+            // control_past_stop (DECISIONS.md 57): inside the intersection while still in a box or slow; 15 s once moving on
+            if self.opts.control_past_stop && o.ctl_inside >= 0 && (vs.conn[i] >= 0 || vs.speed[i] < 2.0) { o.ctl_inside_t = r32(self.time); }
             if o.ctl_inside >= 0 && self.time - f(o.ctl_inside_t) > 15.0 { o.ctl_inside = -1; }
             o.ctl_approach = a;
             if a < 0 { o.ctl_type = -1; o.ctl_dist = 1e9; return o; }

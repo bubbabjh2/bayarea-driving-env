@@ -1262,3 +1262,62 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   `bayenv-gpu/tests/wreck_flow.rs` `single_lane_squeeze_on_the_gpu`: TOW wrecks move <= 0.025 m per step, none jumps.
 - **On camera:** "Nothing teleports: a tow truck drags the wreck onto the shoulder at walking pace while traffic
   creeps past."
+
+## 55. A stopped car that waits for me is not my junction obstacle (`junction_priority`, default on)
+
+- **Date:** 2026-11-22. (Numbered 55: 53 / 54 are taken in other worktrees.)
+- **Cause:** at 100k commuters with collisions off (zero crashes) the GPU still gridlocked: the L06 net 13,322 of
+  19,518 driving cars stopped > 5 min after 15 min; the density driver (examples/wreck_flow.rs) 9,072 of 18,209; the
+  env's built-in IDM drivers 6,681 of 23,106. Queue heads (the first stopped car whose leader is not a stopped car), density
+  driver at 15 min: 52 % of the stopped cars wait behind a head in a junction box with no leader whose own-ahead
+  input is the junction-conflict obstacle at ~0 m (conflict distance 0, the conflicting car stopped); 40 % behind a lane
+  end (mostly spill-back); the rest at signals / yields. L06's dump (training repo D20-L06.err): 8 of the 10 longest
+  queues have such a head. `junction_obs` (sim.js junctionObs; GPU jyield junctionInputs) reports the nearest car on a
+  conflicting movement; obs v2 / v3 (entry 45, `junction_obstacle`) put a stopped one into the own-ahead slot. Two cars
+  that each have the other ahead of them both stop for ever, and the deadlock breaker (entry 51) cannot see the pair
+  (no leader).
+- **Fix:** inputs 65..67 stay the nearest conflict (truthful). The junction obstacle (the own-ahead injection) leaves
+  out a stopped (driving, < 0.5 m/s) conflicting car that waits for me: I am nearer the conflict point than its front by
+  more than 0.5 m, or as near and the lower slot; when it is on the point, only if my front is past the point too and I
+  am the lower slot (obs.rs `junction_yields_to_me`; exactly one of a stopped pair goes). Fallback: the deadlock breaker's
+  wait chain follows a policy car with no leader to its junction-obstacle car, so loops the rule leaves (3+ cars) are
+  broken after `deadlock_break` s. GPU: `kernels/junction_priority.wgsl` (jyield, after model_jyield; `jobst` is now 4
+  words per slot, word 2 = the obstacle car + 1) and `kernels/junction_priority_dl.wgsl` (junction waitsJ).
+- **Alternatives:** changing inputs 65..67 too (they are what the nets learned; they stay true); a slot-order priority
+  for every pair (would let a car far from the point go first).
+- **Tests:** `bayenv-sim/tests/junction_flow.rs` (the rule; no geometry lets both of a stopped pair go);
+  `bayenv-gpu/tests/wreck_flow.rs` (CPU vs GPU own-ahead input of every car with a junction conflict ahead).
+- **Numbers:** see entry 56 (GPU 100k, collisions off, density driver, 15 / 30 / 60 min).
+
+## 56. A 07:00 start does not release every earlier trip at once (`skip_stale_departures`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** the population's departures start at 06:00; a run starting at 07:00 released every trip that departed
+  before the start in its first step (GPU host: 15,729 cars at 07:00:00 at 100k commuters, twice the busiest real
+  15 min; the CPU the same: 3,152 at 20k commuters), all onto their first edges at once.
+- **Fix:** trips departing more than `STALE_DEPART` (5 s) before the start are skipped (`Counters::stale_departures`;
+  their commuters stay unfinished: evals that report arrival / commuters should subtract them). CPU `Sim::spawn` on the
+  first step; GPU `set_population`. A pre-warm from 06:00 (an extra sim hour per eval) or seeding cars en route along
+  their routes (not built) are the alternatives that keep those commuters.
+- **Tests:** `bayenv-sim/tests/junction_flow.rs` (20k commuters: 3,152 skipped, 7 released in the first step; the
+  JS 3,159); `bayenv-gpu/tests/wreck_flow.rs` (the GPU skips them). The wreck tests keep the burst (their crashes).
+
+## 57. The car that waits for me is out of the conflict inputs too; a car held in the box stays inside its intersection (`junction_priority_inputs`, `control_past_stop`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** entry 55 alone changed nothing measurable (GPU 100k, collisions off, density driver: stopped > 5 min at
+  60 min 30,843 before / 30,769 with it). The drivers stop on the conflict inputs themselves: the density driver
+  treats a stopped conflicting car (65 < 1, 67 = 1) as an obstacle at 65 x 60 - 2 m, and L06 reads 65..67 too; leaving
+  the waiting car out of the own-ahead injection alone did not release the pair. Second: a car that crosses a signal's
+  stop line is "inside" that intersection's cluster (its other stop lines, e.g. a divided road's median line, are not
+  its control) for 15 s only (sim.js); a car held in the box longer then saw its own intersection's inner stop line,
+  red for it, 0-24 m ahead, and stopped for it (the in-box queue heads of the training agent's D20-L06 dump showed a
+  red / green stop line 0-24 m ahead).
+- **Fix:** `junction_priority_inputs`: with junction_priority, inputs 65..67 also leave out a stopped conflicting car
+  that waits for me (the rule of entry 55; exactly one of a stopped pair sees the other). `control_past_stop`: the
+  "inside" time refreshes while the car is in a junction box or slower than 2 m/s; the 15 s run once it moves on (CPU
+  extra.rs control_obs; GPU `kernels/control_inside.wgsl` in leaders controlObs). Both off in js / js_model.
+- **Tests:** `bayenv-sim/tests/junction_flow.rs`: two stopped cars on crossing connectors of a real junction (A 1 m,
+  B 4 m from the point): A's input-65 distance 1.0 m in the JS and with entry 55, none with the inputs flag; B keeps A
+  as its obstacle in all three; a car held in the box 20 s after a stop line: the JS forgets the cluster (-1), the fix
+  keeps it.

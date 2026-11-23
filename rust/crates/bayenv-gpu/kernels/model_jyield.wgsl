@@ -4,7 +4,8 @@
 // max(0, conflict distance - 2) into the own-ahead gap when the conflicting body is stopped or reaches the conflict
 // point within the car's own time to it + 2 s (my_t = (distance + length) / max(v, 1)); the JS GPU never did, so a car
 // at a busy box saw a free lane ahead where the CPU saw an obstacle. junctionInputs stores that gap (raw metres, 1e9
-// none) and the step it was computed in into `jobst` (2 words per slot, allocated with the flag; every ctl word is
+// none) and the step it was computed in into `jobst` (4 words per slot; word 2 = the obstacle car + 1 with
+// junction_priority, kernels/junction_priority.wgsl; allocated with the flag; every ctl word is
 // taken); kernels/model_sense.wgsl puts it into input 8 / 9 after the neighbours, as the CPU does.
 //#orig junction-obstacle-bind
 @group(1) @binding(3) var<storage, read_write> inputs: array<f32>;
@@ -22,7 +23,7 @@
   if (MF_JUNC_OBST) {
     var jg = 1e9;
     if (dist < 1e8) { let myT = (dist + pi.length) / max(v.speed, 1.0); if (stopped || ttc < myT + 2.0) { jg = max(0.0, dist - 2.0); } }
-    jobst[2u * i] = bitcast<u32>(jg); jobst[2u * i + 1u] = simStep();
+    jobst[4u * i] = bitcast<u32>(jg); jobst[4u * i + 1u] = simStep();
   }
 }
 //#end

@@ -6,7 +6,8 @@
 //! with an active, non-squeeze block the leader, gap and lane-end distance / side are compared, by the edge's lane
 //! count: with the wreck-flow flags the GPU must agree with the CPU in all but 1 % of the rows (and the rows must
 //! include scene lane ends on every lane count >= 2 and cars passing beside wrecks); with them off (js_model's
-//! settings) many rows differ. Skips without data / a GPU.
+//! settings) many rows differ. junction_priority (DECISIONS.md 55): the own-ahead input of every car with a junction
+//! conflict ahead as the CPU's (all but 1 %). Skips without data / a GPU.
 use bayenv_gpu::{defines::ObsMode, sim::{GpuOptions, GpuPopulation, Snapshot}};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -61,7 +62,9 @@ fn wreck_flow_leaders_match_cpu() {
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0;
-    assert!(opts.wreck_lane_core && opts.wreck_side_pass && opts.scene_lane_end && opts.single_lane_squeeze && opts.deadlock_policy);
+    // the 07:00 burst of earlier departures kept (skip_stale_departures off on both): it gives the crashes these tests need
+    opts.skip_stale_departures = false;
+    assert!(opts.wreck_lane_core && opts.wreck_side_pass && opts.scene_lane_end && opts.single_lane_squeeze && opts.deadlock_policy && opts.junction_priority);
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(start), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw.clone(), pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let mut enc = bayenv_sim::obs_v2::V2Encoder::new(&sw);
@@ -71,14 +74,15 @@ fn wreck_flow_leaders_match_cpu() {
     for on in [true, false] {
         let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
         assert!(o.wreck_lane_core && o.wreck_side_pass && o.scene_lane_end && o.single_lane_squeeze && o.deadlock_policy && o.deadlock_break == 30);
-        o.features.accidents = false;
-        if !on { o.wreck_side_pass = false; o.scene_lane_end = false; o.deadlock_policy = false; }
+        o.features.accidents = false; o.skip_stale_departures = false;
+        if !on { o.wreck_side_pass = false; o.scene_lane_end = false; o.deadlock_policy = false; o.junction_priority = false; }
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("wreck_flow: no GPU ({e}): not run"); return } };
         gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
         gpus.push(gpu);
     }
     // per variant, per lane class (1, 2, 3, 4+): [rows, leader / gap differs, lane end differs, CPU scene lane ends, CPU passes beside a wreck]
     let mut tally = [[[0usize; 5]; 4]; 2];
+    let mut junc = [(0usize, 0usize); 2];   // (rows with a junction conflict ahead, own-ahead input differs)
     let per = (30.0 / dt) as usize;
     for k in 0..(24.0 * 60.0 / dt) as usize {
         let rows: Vec<f32> = (0..cpu.sim.vs.high).flat_map(|i| if cpu.sim.vs.state[i] == 1 && cobs.len() >= (i + 1) * W { policy(&cobs[i * W..(i + 1) * W]) } else { [0.0, 0.0, 0.3] }).collect();
@@ -103,6 +107,15 @@ fn wreck_flow_leaders_match_cpu() {
             gpu.set_actions(&ga, 0); gpu.run_steps(1);
             let st = gpu.read_state(); let vs = &cpu.sim.vs;
             let sst = &snap.arrays["state"]; let ssp = &snap.arrays["spawnTime"];
+            // junction_priority: the own-ahead input (8) of every car with a junction conflict ahead (input 65 < 1)
+            let mut gobs = vec![0f32; cap * W]; gpu.read_obs_into(&mut gobs);
+            for i in 0..vs.high {
+                if vs.state[i] != 1 || st.u(i, 7) != 1 || i >= sst.len() || sst[i] != 1.0 || ssp[i] as f32 != vs.spawn_time[i] { continue; }
+                if !(st.u(i, 0) as i32 == vs.edge[i] && (st.f(i, 1) - vs.s[i]).abs() < 0.01 && (st.f(i, 2) - vs.speed[i]).abs() < 0.01) { continue; }
+                let (c, g) = (&cobs[i * W..(i + 1) * W], &gobs[i * W..(i + 1) * W]);
+                if c[65] >= 1.0 || (c[65] - g[65]).abs() > 1e-3 { continue; }
+                junc[gk].0 += 1; if (c[8] - g[8]).abs() > 5e-3 { junc[gk].1 += 1; }
+            }
             for i in 0..vs.high {
                 if vs.state[i] != 1 || st.u(i, 7) != 1 || i >= sst.len() || sst[i] != 1.0 || ssp[i] as f32 != vs.spawn_time[i] || vs.conn[i] >= 0 { continue; }
                 if !blocked.contains(&vs.edge[i]) { continue; }
@@ -131,6 +144,9 @@ fn wreck_flow_leaders_match_cpu() {
         assert!((t[1] + t[2]) as f64 <= 0.01 * t[0] as f64 + 1.0, "{} lanes: {} leader and {} lane-end rows of {} differ", l + 1, t[1], t[2], t[0]);
         if l >= 1 { assert!(t[3] > 0, "{} lanes: no scene lane end", l + 1); }
     }
+    eprintln!("junction conflict rows: flags on {} (input 8 differs in {}), flags off {} ({})", junc[0].0, junc[0].1, junc[1].0, junc[1].1);
+    assert!(junc[0].0 >= 20 && junc[0].1 as f64 <= 0.01 * junc[0].0 as f64 + 1.0, "junction_priority: input 8 differs in {} of {} rows", junc[0].1, junc[0].0);
+    // (mutual standstills are rare at 3,000 commuters: the off variant need not differ here; the 100k runs of entry 56 show the effect)
     let off: usize = tally[1].iter().map(|t| t[1] + t[2]).sum();
     assert!(off > 10, "the flags off differ in only {off} rows: the test does not exercise them");
 }
@@ -146,8 +162,19 @@ fn single_lane_squeeze_on_the_gpu() {
     for on in [true, false] {
         let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
         if !on { o.single_lane_squeeze = false; o.wreck_lane_core = false; o.gradual_tow = false; }
+        let stale = o.skip_stale_departures; o.skip_stale_departures = false;   // (the burst's crashes; checked below with the flag)
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("wreck_flow: no GPU ({e}): not run"); return } };
         gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
+        // skip_stale_departures (DECISIONS.md 56): the trips that departed before 07:00 are not released at once
+        assert_eq!(gpu.counters.stale_departures, 0);
+        if on && stale {
+            let mut o2 = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+            o2.features.accidents = false;
+            let mut g2 = bayenv_gpu::env::create(w.clone(), o2).unwrap();
+            g2.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
+            assert!(g2.counters.stale_departures > 100, "stale departures skipped: {}", g2.counters.stale_departures);
+            eprintln!("skip_stale_departures: {} trips that departed before 07:00 skipped", g2.counters.stale_departures);
+        }
         let mut gobs = vec![0f32; cap * W];
         // gradual_tow: per crashed slot the last lat; (largest lateral step of a TOW wreck, tows seen, wrecks that jumped > 1 m in a step)
         let mut last: Vec<Option<(f32, f32)>> = vec![None; cap];

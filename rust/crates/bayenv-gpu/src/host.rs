@@ -473,6 +473,10 @@ impl GpuSim {
         trips.sort_by(|&a, &b| (dep(a) as f64 - dep(b) as f64).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
         self.x.trip_depart = trips.iter().map(|&k| dep(k)).collect();
         self.x.trips = trips; self.x.trip_ptr = 0;
+        if self.opts.skip_stale_departures {
+            // skip_stale_departures (bayenv-sim Sim::spawn): not every trip that departed before the start in the first frame
+            while self.x.trip_ptr < self.x.trips.len() && (self.x.trip_depart[self.x.trip_ptr] as f64) < self.time - bayenv_sim::sim::STALE_DEPART { self.x.trip_ptr += 1; self.counters.stale_departures += 1; }
+        }
         self.x.fuel_left = vec![-1.0; n]; self.x.outcome = vec![0; n];
         self.x.table = None; self.x.arena = None;
         self.x.pop = Some(pop);

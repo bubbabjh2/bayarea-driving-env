@@ -15,7 +15,7 @@ fn compare(curvature: bool, smooth: bool, jr: bool, steps: usize) -> Option<(usi
     let data = Path::new("../../../data");
     let world = match bayenv_world::World::load_with(data, &bayenv_world::LoadOptions { smooth_geometry: smooth, junction_radii: jr, ..Default::default() }) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("heading_preview", &format!("world: {e}")); return None } };
     let cap = (N + 1023) / 1024 * 1024;
-    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, heading_preview: true, ..Default::default() };
+    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, heading_preview: true, skip_stale_departures: false, ..Default::default() };
     o.curvature_dynamics = curvature; o.smooth_geometry = smooth; o.junction_radii = jr;
     let mut gpu = match bayenv_gpu::env::create(world.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("heading_preview: no GPU ({e}): not run"); return None } };
     gpu.set_population(Arc::new(GpuPopulation::generate(&world, N, 42.0, true).unwrap()), true);
@@ -28,7 +28,7 @@ fn compare(curvature: bool, smooth: bool, jr: bool, steps: usize) -> Option<(usi
     // CPU sim over the same world with a slot pool as large as the GPU's, used only as a vehicle store
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&world));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", 10, 42.0, Some(data)).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.slot_pool = cap; opts.curvature_dynamics = curvature; opts.smooth_geometry = smooth; opts.junction_radii = jr;
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.slot_pool = cap; opts.curvature_dynamics = curvature; opts.smooth_geometry = smooth; opts.junction_radii = jr;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(START), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw, pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let has_j = world.junctions.is_some();

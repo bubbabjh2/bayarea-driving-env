@@ -27,7 +27,7 @@ fn state_hash(s: &GpuSim) -> u64 {
 fn same_seed_runs_are_bit_identical() {
     let data = Path::new("../../../data");
     let world = match bayenv_world::World::load(data) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("skip: world: {e}"); return } };
-    let o = GpuOptions { capacity: (N + 1023) / 1024 * 1024, start_time: 7.5 * 3600.0, ..Default::default() };
+    let o = GpuOptions { capacity: (N + 1023) / 1024 * 1024, start_time: 7.5 * 3600.0, skip_stale_departures: false, ..Default::default() };   // needs the start backlog for its sample (DECISIONS.md 56)
     assert!(o.deterministic_contacts && o.deterministic_spawn && o.deterministic_events && o.deterministic_leaders && o.refuel_budget_ms.is_infinite(), "the deterministic paths are the default");
     let pop = Arc::new(GpuPopulation::generate(&world, N, 42.0, true).unwrap());
     let make = || -> Option<GpuSim> {

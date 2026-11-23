@@ -65,10 +65,11 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0;
-    // the wreck-flow model (DECISIONS.md 51) off on both backends: this test is about junction perception (its driver
+    // the wreck-flow / junction-flow models (DECISIONS.md 51-56) off on both backends: this test is about junction perception
+    // as entry 45 built it (tests/wreck_flow.rs compares junction_priority) (its driver
     // never leaves a closed lane, and the breaker's creep state, CPU creep_until / GPU ctl 33..35, is not transplanted);
     // tests/wreck_flow.rs compares the wreck flow
-    opts.deadlock_break = 0.0; opts.wreck_lane_core = false; opts.wreck_side_pass = false; opts.scene_lane_end = false; opts.single_lane_squeeze = false; opts.deadlock_policy = false; opts.gradual_tow = false;
+    opts.deadlock_break = 0.0; opts.wreck_lane_core = false; opts.wreck_side_pass = false; opts.scene_lane_end = false; opts.single_lane_squeeze = false; opts.deadlock_policy = false; opts.gradual_tow = false; opts.skip_stale_departures = false; opts.junction_priority = false; opts.junction_priority_inputs = false; opts.control_past_stop = false;
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(start), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw.clone(), pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let mut enc = bayenv_sim::obs_v2::V2Encoder::new(&sw);
@@ -82,7 +83,7 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
     let mut gpus = Vec::new();
     for (on, wp, bs, le, lb) in [(true, true, true, true, true), (false, true, true, true, true), (true, false, true, true, true), (true, true, false, true, true), (true, true, true, false, true), (true, true, true, true, false), (true, true, true, true, true), (true, true, true, true, true)] {
         let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
-        o.features.accidents = false; o.deadlock_break = 0; o.wreck_lane_core = false; o.wreck_side_pass = false; o.scene_lane_end = false; o.single_lane_squeeze = false; o.deadlock_policy = false; o.gradual_tow = false; o.junction_obstacle = on; o.waits_prev_step = wp; o.box_standstill = bs; o.lane_end_into = le; o.sense_list_behind = lb; if gpus.len() == 6 { o.guide_odometer = false; } if gpus.len() == 7 { o.guide_stop_spawn = false; }
+        o.features.accidents = false; o.deadlock_break = 0; o.wreck_lane_core = false; o.wreck_side_pass = false; o.scene_lane_end = false; o.single_lane_squeeze = false; o.deadlock_policy = false; o.gradual_tow = false; o.skip_stale_departures = false; o.junction_priority = false; o.junction_priority_inputs = false; o.control_past_stop = false; o.junction_obstacle = on; o.waits_prev_step = wp; o.box_standstill = bs; o.lane_end_into = le; o.sense_list_behind = lb; if gpus.len() == 6 { o.guide_odometer = false; } if gpus.len() == 7 { o.guide_stop_spawn = false; }
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("junction_obstacle: no GPU ({e}): not run"); return } };
         gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
         gpus.push(gpu);

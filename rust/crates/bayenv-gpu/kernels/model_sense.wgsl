@@ -95,7 +95,7 @@
   if (leftEx) { let e = laneEndAhead(i, v, pi, lane + 1); if (e < 1e8) { putEnd(b + OFF_NB + 4u, max(0.0, e - half), rel); } }
 //#end
 //#patch junction-obstacle-put
-  if (MF_JUNC_OBST && jobst[2u * i + 1u] == step) { let jg = bitcast<f32>(jobst[2u * i]); if (jg < 1e8) { putEnd(b + OFF_NB, jg, rel); } }
+  if (MF_JUNC_OBST && jobst[4u * i + 1u] == step) { let jg = bitcast<f32>(jobst[4u * i]); if (jg < 1e8) { putEnd(b + OFF_NB, jg, rel); } }
   if (leftEx) { let e = laneEndAhead(i, v, pi, lane + 1); if (e < 1e8) { putEnd(b + OFF_NB + 4u, max(0.0, e - half), rel); } }
 //#end
 

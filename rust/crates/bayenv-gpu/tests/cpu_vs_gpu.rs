@@ -41,6 +41,7 @@ fn run_sc(curvature: bool, smooth: bool, jr: bool, sc: bool) -> Option<(([usize;
     let world = match bayenv_world::World::load_with(data, &bayenv_world::LoadOptions { smooth_geometry: smooth, junction_radii: jr, ..Default::default() }) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("cpu_vs_gpu", &format!("world: {e}")); return None } };
     let cap = (N + 1023) / 1024 * 1024;
     let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, ..Default::default() };
+    o.skip_stale_departures = false;   // this test needs the 07:00 backlog for its >500-spawn sample (DECISIONS.md 56)
     assert!(o.cpu_connector_join && o.contact_tangent, "the CPU connector entry and the f32 contact tangent are the default GPU model");
     assert_eq!(o.model_fixes(), bayenv_gpu::kernels::ModelFixes::default_model(), "the physics-audit model fixes are on by default on the GPU, except curvature_dynamics");
     assert!(!o.curvature_dynamics, "curvature_dynamics is opt-in (default off) on the GPU");
@@ -53,7 +54,7 @@ fn run_sc(curvature: bool, smooth: bool, jr: bool, sc: bool) -> Option<(([usize;
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = 0.05; opts.seed = 42.0;
     assert!(opts.replan_at_missed_event, "the CPU re-plans a missed turn at the event (crash-divergence cause A) by default");
     assert!(!opts.curvature_dynamics, "curvature_dynamics is opt-in (default off) on the CPU");
-    opts.curvature_dynamics = curvature; opts.smooth_geometry = smooth; opts.junction_radii = jr; opts.spawn_clearance = sc;
+    opts.curvature_dynamics = curvature; opts.smooth_geometry = smooth; opts.junction_radii = jr; opts.spawn_clearance = sc; opts.skip_stale_departures = false;
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(START), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw, pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let (mut cc, mut gc, mut cb, mut gb) = ([0usize; 10], [0usize; 10], 0, 0);
