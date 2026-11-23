@@ -30,7 +30,7 @@ fn fnv(h: &mut u64, w: u32) { for b in w.to_le_bytes() { *h ^= b as u64; *h = h.
 /// (state hash, event counts by kind)
 fn run_gpu(w: &Arc<bayenv_world::World>, f: &dyn Fn(&mut GpuOptions), wrecks: usize) -> Option<(u64, [usize; 10])> {
     let cap = (N + 1023) / 1024 * 1024;
-    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, skip_stale_departures: false, ..Default::default() };
+    let mut o = GpuOptions { capacity: cap, start_time: START, seed: 42, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, skip_stale_departures: false, fast_reaction: false, ..Default::default() };
     o.features.accidents = false;
     f(&mut o);
     let mut s = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("flag_effects: no GPU ({e}): not run"); return None } };
@@ -50,7 +50,7 @@ fn run_cpu(w: &Arc<bayenv_world::World>, f: &dyn Fn(&mut bayenv_sim::sim::SimOpt
     let data = Path::new("../../../data");
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 42.0, Some(data)).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.dt = 0.05; opts.seed = 42.0;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.fast_reaction = false; opts.dt = 0.05; opts.seed = 42.0;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
     f(&mut opts);
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(START), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw, pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));

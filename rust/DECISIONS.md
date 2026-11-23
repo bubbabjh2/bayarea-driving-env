@@ -1398,3 +1398,18 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   B 4 m from the point): A's input-65 distance 1.0 m in the JS and with entry 55, none with the inputs flag; B keeps A
   as its obstacle in all three; a car held in the box 20 s after a stop line: the JS forgets the cluster (-1), the fix
   keeps it.
+
+## 58. Fixed 0.3 s pedal delay (`fast_reaction`, default on)
+
+- **Why:** a human-realistic reaction time is not required, and the trait delay (0.6 - 1.8 s, median 0.9 s, applied to
+  every pedal change) was the largest single source of rear-ends and signal / stop violations (entry 53; a 0.75 s
+  clamp: seed 3 crashed vehicles 604 -> 499, rear-ends 292 -> 123, signal violations 4601 -> 1848).
+- **Model:** with `fast_reaction` (SimOpts / GpuOptions, default on, SimOpts::js() / GpuOptions::js_model() off) every
+  driver's pedal delay is round(0.3 s / dt) ring steps (bayenv-sim FAST_REACTION_S, ModelFlags::pedal_fixed_steps in
+  alloc / set_reaction_time; GPU par delaySteps in sim.rs par_words). Steering keeps steer_delay (0.15 s). The
+  reaction-time trait is unchanged as an input (lane-change gap margins, the agent profile).
+- **Alternatives:** the trait delay (JS); a 0.75 s clamp (entry 53); a two-tier anticipated / surprise delay
+  (0.7 - 1.0 / 1.2 - 1.8 s: seed 3 crashed vehicles 615, rear-ends 181, not adopted).
+- **Tests:** physics / sample-based tests that measure against the trait delay run with the flag off (physics_fixes,
+  hill, pedals, junction_obstacle, wreck_flow, flag_effects, obs_v3_parity). No A/B run for 0.3 s itself.
+- **On camera:** "Our drivers react in three tenths of a second: superhuman, on purpose."

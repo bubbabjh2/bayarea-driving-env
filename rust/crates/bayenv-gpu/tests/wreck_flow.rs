@@ -61,7 +61,7 @@ fn wreck_flow_leaders_match_cpu() {
     let start = 7.0 * 3600.0; let dt = 0.05;
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0;
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0; opts.fast_reaction = false;
     // the 07:00 burst of earlier departures kept (skip_stale_departures off on both): it gives the crashes these tests need
     opts.skip_stale_departures = false;
     assert!(opts.wreck_lane_core && opts.wreck_side_pass && opts.scene_lane_end && opts.single_lane_squeeze && opts.deadlock_policy && opts.junction_priority);
@@ -72,7 +72,7 @@ fn wreck_flow_leaders_match_cpu() {
     let cap = 4096;
     let mut gpus = Vec::new();
     for on in [true, false] {
-        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, fast_reaction: false, ..Default::default() };
         assert!(o.wreck_lane_core && o.wreck_side_pass && o.scene_lane_end && o.single_lane_squeeze && o.deadlock_policy && o.deadlock_break == 30);
         o.features.accidents = false; o.skip_stale_departures = false;
         if !on { o.wreck_side_pass = false; o.scene_lane_end = false; o.deadlock_policy = false; o.junction_priority = false; }
@@ -160,7 +160,7 @@ fn single_lane_squeeze_on_the_gpu() {
     let w = match bayenv_world::World::load(Path::new("../../../data")) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("wreck_flow", &format!("world: {e}")); return } };
     let (start, dt, cap) = (7.0 * 3600.0, 0.05, 4096);
     for on in [true, false] {
-        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, fast_reaction: false, ..Default::default() };
         if !on { o.single_lane_squeeze = false; o.wreck_lane_core = false; o.gradual_tow = false; }
         let stale = o.skip_stale_departures; o.skip_stale_departures = false;   // (the burst's crashes; checked below with the flag)
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("wreck_flow: no GPU ({e}): not run"); return } };
@@ -168,7 +168,7 @@ fn single_lane_squeeze_on_the_gpu() {
         // skip_stale_departures (DECISIONS.md 56): the trips that departed before 07:00 are not released at once
         assert_eq!(gpu.counters.stale_departures, 0);
         if on && stale {
-            let mut o2 = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+            let mut o2 = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::None, refuel_budget_ms: f64::INFINITY, dt, fast_reaction: false, ..Default::default() };
             o2.features.accidents = false;
             let mut g2 = bayenv_gpu::env::create(w.clone(), o2).unwrap();
             g2.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);

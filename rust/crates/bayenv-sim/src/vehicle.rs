@@ -162,9 +162,11 @@ pub struct ModelFlags {
     /// SimOpts::lane_drop_hop: a strict hop from a lane that continues onto no out-edge takes the strict out-edge it
     /// lands nearest to (a missed exit if that is not the planned one)
     pub lane_drop_hop: bool,
+    /// SimOpts::fast_reaction: every pedal delay this many steps (-1: the reaction-time trait)
+    pub pedal_fixed_steps: i32,
 }
 impl Default for ModelFlags {
-    fn default() -> Self { ModelFlags { fixes: Default::default(), curvature: false, wreck_end_stop: false, steer_delay_steps: -1, lane_drop_hop: false } }
+    fn default() -> Self { ModelFlags { fixes: Default::default(), curvature: false, wreck_end_stop: false, steer_delay_steps: -1, lane_drop_hop: false, pedal_fixed_steps: -1 } }
 }
 pub struct DynCall { pub st: DynState, pub sr: f64, pub gas: f64, pub brake: f64, pub p: &'static physics::VehicleParams, pub grade: f64, pub sf: Option<physics::Surf>, pub u0: f64, pub s0: f64, pub e: usize, pub hr0: f64 }
 /// Side effects of integrate_car beyond the slot fields.
@@ -364,6 +366,7 @@ impl VehicleStore {
         self.steer_rate[i] = 0.0; self.gas[i] = 0.0; self.brake[i] = 0.0;
         self.ctrl_ring[i * 120..(i + 1) * 120].fill(0.0);
         self.delay_steps[i] = jm::min((CTRL_RING - 1) as f64, jm::max(0.0, jm::round(f(self.reaction_time[i]) / a.dt))) as u32;
+        if self.model.pedal_fixed_steps >= 0 { self.delay_steps[i] = (self.model.pedal_fixed_steps as u32).min((CTRL_RING - 1) as u32); }
         self.cmd_step[i] = (a.step - 1) as i32;
         self.last_decision[i] = -1e9;
         self.commuter[i] = a.commuter; self.leg[i] = a.leg; self.spawn_time[i] = a.time as f32; self.odometer[i] = 0.0;
@@ -396,6 +399,7 @@ impl VehicleStore {
     pub fn set_reaction_time(&mut self, i: usize, seconds: f64, dt: f64) {
         self.reaction_time[i] = seconds as f32;
         self.delay_steps[i] = jm::min((CTRL_RING - 1) as f64, jm::max(0.0, jm::round(seconds / dt))) as u32;
+        if self.model.pedal_fixed_steps >= 0 { self.delay_steps[i] = (self.model.pedal_fixed_steps as u32).min((CTRL_RING - 1) as u32); }
     }
     pub fn clear_controls(&mut self, i: usize) {
         self.ctrl_ring[i * 120..(i + 1) * 120].fill(0.0);
