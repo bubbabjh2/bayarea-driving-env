@@ -1502,7 +1502,11 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
 - **Numbers (GPU, L08, seed 777, 04:30-11:30, arrival demand; arrived / on-time / crashed / mean trip of arrivals):**
   - 30k, diverge_giveup off: eps 0 86.3 / 74.3 / 4.5 % / 18.8 min; eps 0.05 85.5 / 74.6 / 4.2 % / 18.5 min, with
     6.8 % of trips nudged (2,044 of 29,996). Neutral within noise.
-  - The 100k runs (eps 0.05 / 0.10 with diverge_giveup on, baseline 58.0 / 48.1 / 9.5 %) are in the routing handoff.
+  - 30k, eps 0.10: 86.5 / 74.8 / 4.0 % / 18.7 min (eps 0: 86.3 / 74.3 / 4.5 %).
+  - 100k with diverge_giveup on (entry 62), eps 0 -> 0.05: 58.0 / 48.1 / 9.5 % / 19.5 min -> 58.9 / 49.1 / 9.3 % / 19.4
+    min. 11.7 % of trips nudged (11,713 of 99,776).
+  - Decision: keep the default 0.05. It is neutral at 30k and slightly positive at 100k (+0.9 arrived, +1.0 on time).
+    eps 0.10 at 100k was not run (GPU time went to entry 63).
   - The jams at density are discharge failures (box gridlock and lane ends, DECISIONS.md 62), not route overload, so
     spreading demand has little to work on.
 - **On camera:** "Like the Google study: only drivers headed into a jam get offered a route at most 5 % slower that is
