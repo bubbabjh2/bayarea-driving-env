@@ -1470,8 +1470,10 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   18.1 min. The first version (congestion 1.4, buffer 5-15 min, 05:30 start) left 1 % departing before the window and
   41 % on time (too early); hence 1.3 / 0-10 min / 04:30. 30k: ARRIVED 85.8 % vs 86.3 %, ON-TIME 78.4 % vs 74.3 %,
   crashed 3.6 % vs 4.5 %, mean trip 17.5 vs 18.8 min. 100k (arrival demand): ARRIVED 54.7 %, ON-TIME 46.2 %, crashed
-  9.2 %, mean trip 18.1 min (wall 4.6 h); the curve 100k run is in the routing handoff. Arrival demand costs ~4 points
-  on time at 30k (the 0-10 min buffer meets more congestion than the 1.3 factor assumes) and is kept for realism.
+  9.2 %, mean trip 18.1 min (wall 4.6 h); curve: 59.9 % / 51.9 % / 8.6 % / 17.0 min. Arrival demand costs ~4 points
+  on time at 30k and ~5 points arrived and on time at 100k (the 0-10 min buffer meets more congestion than the 1.3
+  factor assumes; it packs departures closer to the 08:00-09:00 starts). It is kept for realism: a demand change made only
+  to raise the metric would be gaming it.
 - **Tests:** population_gen (JS oracle) uses `PopConfig::js()`; cpu_vs_gpu, flag_effects and junction_obstacle
   (scenario tests calibrated on the 07:00 curve backlog) use the JS curve population on both backends.
 - **On camera:** "Nobody leaves at a random time: each driver knows when they need to be at work and leaves early
@@ -1567,4 +1569,14 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
     they keep it.
   - `bayenv-gpu/tests/deadlock_inputs.rs`: the same pair imported into the GPU, with ctl 33 / 34 written for B. B's
     input 65 is 0.079 without the record and with the flag off, and 1.0 with the flag.
-- **Numbers:** see below (GPU 100k A/B against entry 62's run).
+- **Numbers (GPU, L08, seed 777, 100k, 04:30-11:30, arrival demand, diverge_giveup on, eps 0):**
+  - off (entry 62's run): ARRIVED 58.0 %, ON-TIME 48.1 %, crashed 9.5 %, mean trip 19.5 min.
+  - on: 64.8 % / 51.4 % / 11.0 % / 22.1 min (+6.8 points arrived).
+  - Junction heads (stopped > 30 min, input 67 = 1) fell from 264 to 52 at 08:00 and from 1,031 to 511 at the end.
+    Cars stopped > 5 min at 08:00 fell from 8.8k to 7.2k.
+  - Junction crashes rose from 6.0k to 7.2k. Before 08:00 they are about level (2.1k vs 2.2k); the extra crashes come
+    from the extra cars moving through the boxes later, and the share driving away at < 2 m/s is the same (43 %).
+  - Left over (final snapshot): 329 of the 511 heads' wait chains end at a creeping car whose blocker is a body at
+    <= 3 m (cars touching in the box): physical tangles that no priority rule can resolve.
+- **On camera:** "The referee had already waved the car through, but its eyes still showed the other car in the way.
+  Once we fixed what it sees, half the gridlocks dissolve on their own."
