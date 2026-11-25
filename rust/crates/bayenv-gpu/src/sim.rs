@@ -590,7 +590,7 @@ impl GpuSim {
         gpu.storage("jobst", (cap * 16) as u64, None, wgpu::BufferUsages::empty());   // junction_obstacle (kernels/model_jyield.wgsl): gap, step, obstacle car + 1 (junction_priority), -; bound by the patched sense / junction kernels
         // obs v4 (bayenv-sim obs_v4.rs V4Tables, uploaded as is): [E + 1 neighbourhood starts | words | E x (bucket start,
         // buckets per lane)]; tbk = 3 words per traffic bucket
-        let (v4_tb_n, v4_tb_off) = if opts.obs == ObsMode::V4 {
+        let (v4_tb_n, v4_tb_off) = if opts.obs.v4_rows() {
             let gr = &world.graph;
             let t = bayenv_sim::obs_v4::V4Tables::build(gr.node_count, gr.edge_count, |e| (gr.from[e] as usize, gr.to[e] as usize, gr.length[e], (gr.lanes[e] as usize).max(1)));
             let mut w: Vec<u32> = Vec::with_capacity(t.nb_start.len() + t.nb_words.len() + 2 * gr.edge_count);
@@ -673,7 +673,7 @@ impl GpuSim {
         { let code = crate::defines::prefix(self.opts.obs, self.cap) + &kernels::load("common") + "\n" + kernels::host_raw("step_mark");
           self.k.insert("stepMark", self.gpu.kernel("stepMark", &code, "stepMark")?); }
         self.k.insert("collided", self.gpu.kernel("collided", kernels::host_raw("collided"), "main")?);
-        if self.opts.obs == ObsMode::V4 {
+        if self.opts.obs.v4_rows() {
             let pre = crate::defines::prefix(self.opts.obs, self.cap) + &format!("const V4_TB_OFF: u32 = {}u;\nconst V4_TB_N: u32 = {}u;\n", self.v4_tb_off, self.v4_tb_n);
             for (l, f, e) in [("traffic4.clear", "traffic4", "tclear"), ("traffic4.count", "traffic4", "tcount"), ("perceive4", "perceive4", "main")] {
                 let code = pre.clone() + &kernels::resolve_includes(kernels::host_raw(f));
@@ -714,7 +714,7 @@ impl GpuSim {
             ("telemetry", "telemetry"), ("ctl", "ctl"), ("CA", "contactArgsP"), ("CC", "collidedP"), ("vehw", "veh"), ("cflag", "cflag"), ("LA", "listArgsP"), ("largs", "largs"), ("cargs", "cargs"), ("hcounts", "hcounts"), ("hstarts", "hcounts"), ("hitems", "hitems"), ("hidx", "hidx"), ("contacts", "contacts")] { r.insert(k, b(n)); }
         if self.opts.heading_preview { r.insert("hpreview", b("hpreview")); r.insert("hpdir", b("hpdir")); }
         r.insert("jobst", b("jobst"));
-        if self.opts.obs == ObsMode::V4 { r.insert("v4tab", b("v4tab")); r.insert("tbk", b("tbk")); }
+        if self.opts.obs.v4_rows() { r.insert("v4tab", b("v4tab")); r.insert("tbk", b("tbk")); }
         r
     }
 
@@ -922,7 +922,7 @@ impl GpuSim {
             if !after {
                 if self.opts.obs != ObsMode::None { stage = "sense"; push!("sense", "sense", g(cap as usize, 128)); }
                 if self.opts.obs.v3_rows() { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
-                if self.opts.obs == ObsMode::V4 { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
+                if self.opts.obs.v4_rows() { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
             }
             if !js { stage = "collided"; push!("collided", "collided", g(cap as usize, 256)); }
             stage = "act"; push!("act", "act", g(cap as usize, 128));
@@ -937,7 +937,7 @@ impl GpuSim {
             }
             if self.opts.obs != ObsMode::None { stage = "sense"; push!("sense", "sense", g(cap as usize, 128)); }
             if self.opts.obs.v3_rows() { stage = "perceive"; push!("perceive", "perceive", g(cap as usize, 64)); }
-                if self.opts.obs == ObsMode::V4 { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
+                if self.opts.obs.v4_rows() { stage = "perceive4"; push!("traffic4.clear", "traffic4.clear", g(self.v4_tb_n, 256)); push!("traffic4.count", "traffic4.count", g(cap as usize, 256)); push!("perceive4", "perceive4", g(cap as usize, 64)); }
         }
         d
     }

@@ -410,10 +410,13 @@ pub fn grid_block(sim: &Sim, tab: &V4Tables, i: usize, row: &mut [f32]) {
 
 // ---------------------------------------------------------------- encoder
 /// v4 encoder: V3Encoder (0..357 and the per-trip state) plus the v4 block.
-pub struct V4Encoder { pub v3: V3Encoder, pub tab: Arc<V4Tables>, pub agg: TrafficAgg }
+/// `width`: OBS4, or OBS5 (lane_guide.rs, input version 5: the v4 row + the lane-guidance block).
+pub struct V4Encoder { pub v3: V3Encoder, pub tab: Arc<V4Tables>, pub agg: TrafficAgg, pub width: usize }
 
 impl V4Encoder {
-    pub fn new(g: &World) -> V4Encoder { V4Encoder { v3: V3Encoder::new(g), tab: tables(g), agg: TrafficAgg { step: -1, ..Default::default() } } }
+    pub fn new(g: &World) -> V4Encoder { V4Encoder { v3: V3Encoder::new(g), tab: tables(g), agg: TrafficAgg { step: -1, ..Default::default() }, width: OBS4 } }
+    /// Input version 5 (rows of OBS5 = the v4 row + lane_guide.rs's block).
+    pub fn new_v5(g: &World) -> V4Encoder { V4Encoder { width: crate::lane_guide::OBS5, ..V4Encoder::new(g) } }
     pub fn with_names(self, ref_id: Vec<i32>, name_id: Vec<i32>) -> V4Encoder { V4Encoder { v3: self.v3.with_names(ref_id, name_id), ..self } }
     /// Forget every trip (call after env.reset()).
     pub fn reset(&mut self) { self.v3.reset(); self.agg.step = -1; }
@@ -422,24 +425,27 @@ impl V4Encoder {
     pub fn record_actions(&mut self, sim: &Sim) { self.v3.record_actions(sim); }
     /// One driving slot into out[..OBS4].
     pub fn encode(&mut self, sim: &mut Sim, slot: usize, out: &mut [f32]) {
-        assert!(out.len() >= OBS4);
+        assert!(out.len() >= self.width);
         self.v3.encode(sim, slot, out);
         self.agg.ensure(sim, &self.tab);
         v4_tail(sim, &self.tab, &self.agg, slot, out);
+        if self.width >= crate::lane_guide::OBS5 { crate::lane_guide::lane_guide_block(sim, slot, out); }
     }
     /// One driving slot with the v2 `eyes.near` and the teacher's view.
     pub fn encode_teacher(&mut self, sim: &mut Sim, slot: usize, out: &mut [f32], near: &mut Near, teacher: &mut TeacherObs) {
-        assert!(out.len() >= OBS4);
+        assert!(out.len() >= self.width);
         self.v3.encode_teacher(sim, slot, out, near, teacher);
         self.agg.ensure(sim, &self.tab);
         v4_tail(sim, &self.tab, &self.agg, slot, out);
+        if self.width >= crate::lane_guide::OBS5 { crate::lane_guide::lane_guide_block(sim, slot, out); }
     }
-    /// Driving slots (ascending, distinct) into rows of OBS4 floats (parallel as V3Encoder::encode_batch).
+    /// Driving slots (ascending, distinct) into rows of `width` floats (parallel as V3Encoder::encode_batch).
     pub fn encode_batch(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32]) { self.encode_batch_teacher(sim, slots, out, None, None) }
     pub fn encode_batch_teacher(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32], near: Option<&mut [Near]>, teacher: Option<&mut [TeacherObs]>) {
         self.agg.ensure(sim, &self.tab);
         let (tab, agg) = (&*self.tab, &self.agg);
-        let tail = move |sim: &Sim, i: usize, row: &mut [f32]| v4_tail(sim, tab, agg, i, row);
-        self.v3.v2.encode_rows_x(sim, slots, out, OBS4, near, teacher, Some(&tail));
+        let width = self.width;
+        let tail = move |sim: &Sim, i: usize, row: &mut [f32]| { v4_tail(sim, tab, agg, i, row); if width >= crate::lane_guide::OBS5 { crate::lane_guide::lane_guide_block(sim, i, row); } };
+        self.v3.v2.encode_rows_x(sim, slots, out, width, near, teacher, Some(&tail));
     }
 }

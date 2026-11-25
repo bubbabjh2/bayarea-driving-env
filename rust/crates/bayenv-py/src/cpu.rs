@@ -13,14 +13,14 @@ use bayenv_sim::obs_v3::V3Encoder;
 use bayenv_sim::obs_v4::V4Encoder;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CpuObs { V2, V3, V3Perception, V4, Flat, None }
-impl CpuObs { pub fn width(self) -> usize { match self { CpuObs::V2 => 70, CpuObs::V3 | CpuObs::V3Perception => bayenv_sim::obs::OBS3, CpuObs::V4 => bayenv_sim::obs_v4::OBS4, CpuObs::Flat => OBS_N, CpuObs::None => 0 } } }
+pub enum CpuObs { V2, V3, V3Perception, V4, V5, Flat, None }
+impl CpuObs { pub fn width(self) -> usize { match self { CpuObs::V2 => 70, CpuObs::V3 | CpuObs::V3Perception => bayenv_sim::obs::OBS3, CpuObs::V4 => bayenv_sim::obs_v4::OBS4, CpuObs::V5 => bayenv_sim::lane_guide::OBS5, CpuObs::Flat => OBS_N, CpuObs::None => 0 } } }
 
 /// The per-step encoder of obs "v2" / "v3" / "v4".
 pub enum Enc { V2(V2Encoder), V3(V3Encoder), V4(Box<V4Encoder>) }
 impl Enc {
     fn record_actions(&mut self, sim: &bayenv_sim::sim::Sim) { match self { Enc::V2(e) => e.record_actions(sim), Enc::V3(e) => e.record_actions(sim), Enc::V4(e) => e.record_actions(sim) } }
-    fn width(&self) -> usize { match self { Enc::V2(_) => 70, Enc::V3(_) => bayenv_sim::obs::OBS3, Enc::V4(_) => bayenv_sim::obs_v4::OBS4 } }
+    fn width(&self) -> usize { match self { Enc::V2(_) => 70, Enc::V3(_) => bayenv_sim::obs::OBS3, Enc::V4(e) => e.width } }
 }
 
 /// `buf`: n_slots x width encoded rows; every row not in `written` is zero (only the rows written by the last encode are
@@ -29,7 +29,7 @@ pub struct CpuBackend { pub env: CEnv, pub obs: CpuObs, enc: Option<Enc>, buf: V
 
 impl CpuBackend {
     pub fn new(env: CEnv, obs: CpuObs) -> CpuBackend {
-        let enc = match obs { CpuObs::V2 => Some(Enc::V2(V2Encoder::new(&env.world))), CpuObs::V3 => Some(Enc::V3(V3Encoder::new(&env.world))), CpuObs::V4 => Some(Enc::V4(Box::new(V4Encoder::new(&env.world)))), _ => None };
+        let enc = match obs { CpuObs::V2 => Some(Enc::V2(V2Encoder::new(&env.world))), CpuObs::V3 => Some(Enc::V3(V3Encoder::new(&env.world))), CpuObs::V4 => Some(Enc::V4(Box::new(V4Encoder::new(&env.world)))), CpuObs::V5 => Some(Enc::V4(Box::new(V4Encoder::new_v5(&env.world)))), _ => None };
         CpuBackend { env, obs, enc, buf: Vec::new(), rows: 0, fresh: false, scratch: Vec::new(), written: Vec::new() }
     }
     pub fn n_slots(&self) -> usize { self.env.sim.vs.high }
@@ -62,7 +62,7 @@ impl CpuBackend {
     pub fn observe_into(&mut self, out: &mut [f32]) {
         let w = self.obs.width(); let n = self.n_slots();
         match self.obs {
-            CpuObs::V2 | CpuObs::V3 | CpuObs::V4 => { if !self.fresh || self.rows != n {   // not stepped yet: sense now (as Driver.sense would)
+            CpuObs::V2 | CpuObs::V3 | CpuObs::V4 | CpuObs::V5 => { if !self.fresh || self.rows != n {   // not stepped yet: sense now (as Driver.sense would)
                     let enc = self.enc.as_mut().unwrap();
                     Self::encode_all(enc, &mut self.env, &mut self.buf, &mut self.written);
                     self.rows = n; self.fresh = true; }

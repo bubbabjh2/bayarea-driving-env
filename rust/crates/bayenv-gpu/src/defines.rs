@@ -58,15 +58,19 @@ pub fn to_exponential(x: f64, p: usize) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObsMode { V2, V3, V4, None }
+pub enum ObsMode { V2, V3, V4, V5, None }
 impl ObsMode {
-    pub fn size(self) -> usize { match self { ObsMode::V3 => OBS3, ObsMode::V4 => OBS4, _ => 70 } }
+    pub fn size(self) -> usize { match self { ObsMode::V3 => OBS3, ObsMode::V4 => OBS4, ObsMode::V5 => OBS5, _ => 70 } }
     /// v3 or v4: the 358-float v3 row is written (sense.wgsl senseV3 + perceive.wgsl); v4 appends its block
     /// (kernels/perceive4.wgsl, bayenv-sim obs_v4.rs)
-    pub fn v3_rows(self) -> bool { matches!(self, ObsMode::V3 | ObsMode::V4) }
+    pub fn v3_rows(self) -> bool { matches!(self, ObsMode::V3 | ObsMode::V4 | ObsMode::V5) }
+    /// v4 or v5: the v4 block is written (kernels/perceive4.wgsl); v5 appends the lane-guidance block (perceive4.wgsl
+    /// laneGuideBlock, bayenv-sim lane_guide.rs)
+    pub fn v4_rows(self) -> bool { matches!(self, ObsMode::V4 | ObsMode::V5) }
 }
 pub const OBS3: usize = 358;
 pub const OBS4: usize = bayenv_sim::obs_v4::OBS4;
+pub const OBS5: usize = bayenv_sim::lane_guide::OBS5;
 pub const NB_OFF3: usize = 102;
 
 /// The define list in JS insertion order.

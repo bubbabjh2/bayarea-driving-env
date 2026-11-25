@@ -235,6 +235,96 @@ fn gridBlock(i: u32, b: u32) {
   }
 }
 
+// Input version 5 (ObsMode::V5, bayenv-sim lane_guide.rs is the definition): lane guidance in INS - 16 .. INS - 1.
+const LG_W: u32 = 16u;
+fn lgThrough(e: u32, en: u32, l: u32, junction: bool, prefNeeded: bool) -> i32 {
+  if (junction) {
+    let m = jMovement(e, l, en);
+    if (m < 0) { return -1; }
+    if (prefNeeded && ((movW(u32(m), 0u) >> 28u) & 1u) == 0u) { return -1; }
+    return i32(movOutLane(u32(m)));
+  }
+  let l2 = mapLane(e, en, i32(l));
+  if (l2 < 0 || l2 >= i32(eLanes(en))) { return -1; }
+  return l2;
+}
+fn laneGuideBlock(i: u32, b: u32) {
+  let o = b + INS - LG_W;
+  for (var k = 0u; k < LG_W; k = k + 1u) { inputs[o + k] = 0.0; }
+  let v = veh[i]; let pj = par[i];
+  let n = pj.routeLen; let rp = v.routePos;
+  if (rp >= n) { return; }
+  var e: u32; var k: u32; var d: f32; var my: i32;
+  let mc = vConn(v);
+  if (mc >= 0) {
+    let m = u32(mc); let en = movOutEdge(m);
+    if (rp + 1u >= n || routeEdge(pj, rp + 1u) != en) { return; }
+    e = en; k = rp + 1u; my = i32(movOutLane(m)); d = eLength(en) - movSOut(m);
+  } else {
+    e = v.edge;
+    if (routeEdge(pj, rp) != e) { return; }
+    k = rp; my = i32(vLane(v)); d = eLength(e) - v.s;
+  }
+  let n0 = min(max(eLanes(e), 1u), 16u);
+  if (my < 0 || u32(my) >= n0) { return; }
+  var cur: array<i32, 16>;
+  for (var l = 0u; l < n0; l = l + 1u) { cur[l] = i32(l); }
+  var found = false; var nRef = 0u; var valid = 0u; var r = 0i; var fw = false;
+  for (var h = 0u; h < 48u; h = h + 1u) {
+    if (k + 1u >= n || d > 2000.0) { break; }
+    let en = routeEdge(pj, k + 1u);
+    let ne = min(max(eLanes(e), 1u), 16u);
+    var junction = false;
+    if (P.hasJ != 0u) { for (var l = 0u; l < ne; l = l + 1u) { if (jMovement(e, l, en) >= 0) { junction = true; break; } } }
+    let prefNeeded = junction && ne > 1u && eLength(e) >= 80.0;
+    var outE: array<i32, 16>; var okE = 0u;
+    for (var l = 0u; l < ne; l = l + 1u) { outE[l] = lgThrough(e, en, l, junction, prefNeeded); if (outE[l] >= 0) { okE = okE | (1u << l); } }
+    var na = 0u; var after = 0u;
+    for (var l = 0u; l < n0; l = l + 1u) {
+      let c = cur[l];
+      if (c >= 0 && u32(c) < ne && (okE & (1u << u32(c))) != 0u) { na = na | (1u << l); after = after + 1u; }
+    }
+    if (after < n0) {
+      fw = eSpeedLimit(e) >= 22.0;
+      if (after > 0u) { found = true; nRef = n0; valid = na; r = my; break; }
+      let rr = cur[u32(my)];
+      if (rr < 0 || rr >= i32(ne) || okE == 0u) { return; }
+      found = true; nRef = ne; valid = okE; r = rr; break;
+    }
+    for (var l = 0u; l < n0; l = l + 1u) { cur[l] = outE[u32(cur[l])]; }
+    k = k + 1u; e = en;
+    d = d + eLength(en);
+  }
+  if (!found) { return; }
+  var need = 0i;
+  if ((valid & (1u << u32(r))) == 0u) {
+    for (var dd = 1i; dd < 16i; dd = dd + 1i) {
+      let l = r + dd; let rr = r - dd;
+      if (l < i32(nRef) && (valid & (1u << u32(l))) != 0u) { need = dd; break; }
+      if (rr >= 0 && (valid & (1u << u32(rr))) != 0u) { need = -dd; break; }
+    }
+  }
+  let an = f32(abs(need));
+  var coarse = 300.0; var fine = min(100.0 + 75.0 * an, 300.0);
+  if (fw) { coarse = 2000.0; fine = min(500.0 + 400.0 * an, 2000.0); }
+  let dd0 = max(d, 0.0);
+  if (dd0 > coarse) { return; }
+  inputs[o] = 1.0;
+  if (need > 0) { inputs[o + 1u] = 1.0; }
+  if (need < 0) { inputs[o + 2u] = 1.0; }
+  inputs[o + 3u] = min(dd0 / 2000.0, 1.0);
+  if (fw) { inputs[o + 15u] = 1.0; }
+  if (dd0 > fine) { return; }
+  inputs[o + 4u] = 1.0;
+  if ((valid & (1u << u32(r))) != 0u) { inputs[o + 5u] = 1.0; }
+  inputs[o + 6u] = clamp(f32(need) / 4.0, -1.0, 1.0);
+  inputs[o + 7u] = min(dd0 / (max(an, 1.0) * 1000.0), 1.0);
+  for (var rel = -3i; rel <= 3i; rel = rel + 1i) {
+    let l = r + rel;
+    if (l >= 0 && u32(l) < nRef && (valid & (1u << u32(l))) != 0u) { inputs[o + u32(11i + rel)] = 1.0; }
+  }
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
@@ -244,4 +334,5 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   junctionBlock(i, b);
   trafficBlock(i, b);
   gridBlock(i, b);
+  if (INS > GRID_OFF + 6u * GC) { laneGuideBlock(i, b); }
 }
