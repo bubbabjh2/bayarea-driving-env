@@ -170,6 +170,12 @@ pub struct PopConfig {
     pub fuel_fill_min: f64, pub fuel_fill_max: f64,
     pub genome_sigma: f64, pub genome_trait_sigma: f64,
     pub return_trips: bool,
+    /// Demand (DECISIONS.md 60; default ON, off in [`PopConfig::js`]): with `departures: Curve`, each commuter gets a
+    /// desired arrival time (left-skewed: ARRIVE_LATEST - Gamma(ARRIVE_K, ARRIVE_THETA), at most ARRIVE_SPAN early;
+    /// mode 08:50, ~6 % after 09:30, none after 10:00) and departs at arrival - DEMAND_CONGESTION x free-flow time -
+    /// a personal buffer (DEMAND_BUFFER_MIN..MAX). work_start = the desired arrival. Drawn from a separate per-commuter
+    /// stream ("seed:id:arrive"); the main stream takes the same draws as the curve, so everything else is unchanged.
+    pub arrival_demand: bool,
     /// cfg.projection (lat0, lon0): used by makeAxis when the graph has no meta.projection
     pub projection: (f64, f64),
     pub san_jose: (f64, f64), pub san_francisco: (f64, f64), pub san_mateo_bridge_mid: (f64, f64),
@@ -314,7 +320,7 @@ impl Default for PopConfig {
             rt_median: 0.9, rt_p95: 1.4, rt_min: 0.6, rt_max: 1.8,
             work_duration_mean: 8.5 * H, work_duration_sd: 20.0 * MIN,
             fuel_fill_min: 0.1, fuel_fill_max: 1.0, genome_sigma: 0.03, genome_trait_sigma: 0.12,
-            return_trips: true,
+            return_trips: true, arrival_demand: true,
             projection: (37.55, -122.15), san_jose: (37.3382, -121.8863), san_francisco: (37.7749, -122.4194), san_mateo_bridge_mid: (37.595, -122.192),
             home_ranks: DEFAULT_HOME_RANKS.to_vec(), astar_weight: 1.25,
             departures: Departures::Curve, curve_start: 6.0 * H, curve_bin: 15.0 * MIN,
@@ -324,7 +330,21 @@ impl Default for PopConfig {
     }
 }
 
+/// arrival_demand: latest desired arrival (s of day)
+pub const ARRIVE_LATEST: f64 = 10.0 * H;
+/// arrival_demand: shape / scale (s) of the Gamma that the desired arrival lies before ARRIVE_LATEST (mode (k-1) theta
+/// = 70 min before 10:00 = 08:50, mean 08:15, sd 61 min)
+pub const ARRIVE_K: u32 = 3; pub const ARRIVE_THETA: f64 = 35.0 * MIN;
+/// arrival_demand: earliest desired arrival = ARRIVE_LATEST - ARRIVE_SPAN (06:30)
+pub const ARRIVE_SPAN: f64 = 3.5 * H;
+/// arrival_demand: expected travel time = this x free-flow time (L08 arrived trips: p50 1.30 x free flow at 10k, 1.39 at 100k)
+pub const DEMAND_CONGESTION: f64 = 1.3;
+/// arrival_demand: personal buffer range (s)
+pub const DEMAND_BUFFER_MIN: f64 = 0.0; pub const DEMAND_BUFFER_MAX: f64 = 10.0 * MIN;
+
 impl PopConfig {
+    /// The JS population (population.js): arrival_demand off (oracle checks).
+    pub fn js(mut self) -> PopConfig { self.arrival_demand = false; self }
     /// createTrainingEnv's population options: { n, seed, returnTrips: false } (src/sim/env.js).
     pub fn env(n: usize, seed: f64) -> PopConfig { PopConfig { n, seed, return_trips: false, ..Default::default() } }
     /// tools/rust/trace.mjs buildEnv('synthetic'): env options + { axis: synthAxis(graph), long: {minM: 5000, maxM: 16000}, departures: 'spec' }.
@@ -745,8 +765,19 @@ pub fn generate_commuter<G: PopGraph + ?Sized>(g: &G, cfg: &PopConfig, ctx: &Con
         let sh = &cfg.curve_share; let mut tot = 0.0; for &x in sh { tot += x; }
         let mut q = rng.random() * tot; let mut k = 0usize;
         while k < sh.len() - 1 && q >= sh[k] { q -= sh[k]; k += 1; }
-        depart = cfg.curve_start + (k as f64 + rng.random()) * cfg.curve_bin;
-        work_start = depart + slack * tt;
+        let u = rng.random();
+        if cfg.arrival_demand {
+            let mut ra = Rng::from_u32(hash_seed(&format!("{}:{}:arrive", ctx.seed_str, id)));
+            let mut x = 0.0; for _ in 0..ARRIVE_K { x -= jm::log(1.0 - ra.random()); }
+            let arrive = ARRIVE_LATEST - jm::min(ARRIVE_SPAN, x * ARRIVE_THETA);
+            let mut ff = 0.0; for &e in &route_out { let e = e as usize; ff += g.edge_length(e) / g.edge_speed(e); }
+            let buffer = ra.range(DEMAND_BUFFER_MIN, DEMAND_BUFFER_MAX);
+            work_start = arrive;
+            depart = arrive - DEMAND_CONGESTION * ff - buffer;
+        } else {
+            depart = cfg.curve_start + (k as f64 + u) * cfg.curve_bin;
+            work_start = depart + slack * tt;
+        }
     } else {
         work_start = clip(cfg.work_start_mean + rng.gaussian() * cfg.work_start_sd, cfg.work_start_min, cfg.work_start_max);
         depart = work_start - slack * tt;

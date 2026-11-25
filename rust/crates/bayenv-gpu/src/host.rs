@@ -87,7 +87,11 @@ impl GpuPopulation {
     /// `generatePopulation(graph, { n, seed, returnTrips })` (bayenv-sim, bit-exact with the JS; rayon, same result for
     /// any thread count). The population is generated on a graph-only copy of the world (`routing_from_bayenv`).
     pub fn generate(world: &World, n: usize, seed: f64, return_trips: bool) -> Result<GpuPopulation, String> {
-        let cfg = PopConfig { n, seed, return_trips, ..Default::default() };
+        Self::generate_with(world, &PopConfig { n, seed, return_trips, ..Default::default() })
+    }
+    /// [`GpuPopulation::generate`] with a full PopConfig (e.g. `.js()` for the JS departure curve).
+    pub fn generate_with(world: &World, cfg: &PopConfig) -> Result<GpuPopulation, String> {
+        let cfg = cfg.clone();
         let rw = bayenv_sim::world::World::routing_from_bayenv(world);
         let g = pg::generate_population_with(&rw, &cfg, || NavRouter::new(world, cfg.astar_weight), None)?;
         Ok(GpuPopulation::from(&g.pop))

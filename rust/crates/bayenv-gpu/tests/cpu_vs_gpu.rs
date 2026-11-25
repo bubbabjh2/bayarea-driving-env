@@ -48,9 +48,10 @@ fn run_sc(curvature: bool, smooth: bool, jr: bool, sc: bool) -> Option<(([usize;
     o.curvature_dynamics = curvature; o.smooth_geometry = smooth; o.junction_radii = jr; o.spawn_clearance = sc;
     o.features.accidents = true;
     let mut gpu = match bayenv_gpu::env::create(world.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("cpu_vs_gpu: no GPU ({e}): not run"); return None } };
-    gpu.set_population(Arc::new(GpuPopulation::generate(&world, N, 42.0, true).unwrap()), true);
+    // the JS departure curve (PopConfig::js): this test needs the 07:00 backlog (DECISIONS.md 56, 60)
+    gpu.set_population(Arc::new(GpuPopulation::generate_with(&world, &bayenv_sim::population_gen::PopConfig { n: N, seed: 42.0, return_trips: true, ..Default::default() }.js()).unwrap()), true);
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&world));
-    let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 42.0, Some(data)).unwrap());
+    let pop = Arc::new(bayenv_sim::population_gen::generate_population(&sw, &bayenv_sim::population_gen::PopConfig::env(N, 42.0).js(), None).unwrap().pop);
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = 0.05; opts.seed = 42.0;
     assert!(opts.replan_at_missed_event, "the CPU re-plans a missed turn at the event (crash-divergence cause A) by default");
     assert!(!opts.curvature_dynamics, "curvature_dynamics is opt-in (default off) on the CPU");

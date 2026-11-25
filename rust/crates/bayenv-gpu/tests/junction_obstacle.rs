@@ -63,7 +63,7 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
     let w = match bayenv_world::World::load(Path::new(&data)) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("junction_obstacle", &format!("world: {e}")); return } };
     let start = 7.0 * 3600.0; let dt = 0.05;
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
-    let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
+    let pop = Arc::new(bayenv_sim::population_gen::generate_population(&sw, &bayenv_sim::population_gen::PopConfig::env(N, 777.0).js(), None).unwrap().pop);
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0; opts.fast_reaction = false; opts.depart_reroute = false;
     // the wreck-flow / junction-flow models (DECISIONS.md 51-56) off on both backends: this test is about junction perception
     // as entry 45 built it (tests/wreck_flow.rs compares junction_priority) (its driver
@@ -85,7 +85,7 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
         let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, fast_reaction: false, depart_reroute: false, ..Default::default() };
         o.features.accidents = false; o.deadlock_break = 0; o.wreck_lane_core = false; o.wreck_side_pass = false; o.scene_lane_end = false; o.single_lane_squeeze = false; o.deadlock_policy = false; o.gradual_tow = false; o.skip_stale_departures = false; o.junction_priority = false; o.junction_priority_inputs = false; o.control_past_stop = false; o.junction_obstacle = on; o.waits_prev_step = wp; o.box_standstill = bs; o.lane_end_into = le; o.sense_list_behind = lb; if gpus.len() == 6 { o.guide_odometer = false; } if gpus.len() == 7 { o.guide_stop_spawn = false; }
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("junction_obstacle: no GPU ({e}): not run"); return } };
-        gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
+        gpu.set_population(Arc::new(GpuPopulation::generate_with(&w, &bayenv_sim::population_gen::PopConfig { n: N, seed: 777.0, return_trips: true, ..Default::default() }.js()).unwrap()), true);
         gpus.push(gpu);
     }
     let mut res = vec![(0usize, 0usize, 0usize); 8]; let mut extra = [0usize; 8]; let mut follows = [0usize; 8]; let mut box_below = [0usize; 8];

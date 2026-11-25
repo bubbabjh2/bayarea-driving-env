@@ -34,7 +34,7 @@ fn run_gpu(w: &Arc<bayenv_world::World>, f: &dyn Fn(&mut GpuOptions), wrecks: us
     o.features.accidents = false;
     f(&mut o);
     let mut s = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("flag_effects: no GPU ({e}): not run"); return None } };
-    s.set_population(Arc::new(GpuPopulation::generate(w, N, 42.0, true).unwrap()), true);
+    s.set_population(Arc::new(GpuPopulation::generate_with(w, &bayenv_sim::population_gen::PopConfig { n: N, seed: 42.0, return_trips: true, ..Default::default() }.js()).unwrap()), true);
     if wrecks > 0 { s.place_wrecks(wrecks); }
     let mut c = [0usize; 10]; let mut acts = vec![0f32; cap * 3];
     for t in 0..STEPS {
@@ -49,7 +49,7 @@ fn run_gpu(w: &Arc<bayenv_world::World>, f: &dyn Fn(&mut GpuOptions), wrecks: us
 fn run_cpu(w: &Arc<bayenv_world::World>, f: &dyn Fn(&mut bayenv_sim::sim::SimOpts), wrecks: usize) -> (u64, [usize; 10]) {
     let data = Path::new("../../../data");
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(w));
-    let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 42.0, Some(data)).unwrap());
+    let pop = Arc::new(bayenv_sim::population_gen::generate_population(&sw, &bayenv_sim::population_gen::PopConfig::env(N, 42.0).js(), None).unwrap().pop);
     let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.fast_reaction = false; opts.dt = 0.05; opts.seed = 42.0;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
     f(&mut opts);
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(START), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };

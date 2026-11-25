@@ -1444,3 +1444,32 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   route-relative inputs (guidance, traffic ahead) stay consistent; policies trained on static routes see more
   surface-street driving, which a short fine-tune can cover.
 - **On camera:** "Before a car leaves, it checks live traffic, like Maps does, and skips the jams it can see."
+
+## 60. Commuters leave for a desired arrival time (`PopConfig::arrival_demand`, default on)
+
+- **Why:** the departure curve (16 x 15-min shares, 06:00-10:00) releases trips by clock time whatever their length,
+  so a 60 km commuter leaves at the same times as a 2 km one, and the work start is derived from the departure. Real
+  commuters choose when to arrive and leave earlier for longer trips.
+- **Model:** with `departures: Curve` and `arrival_demand` (PopConfig, default on; `PopConfig::js()` off for the
+  population oracle), the desired arrival is ARRIVE_LATEST (10:00) - min(ARRIVE_SPAN 3.5 h, Gamma(k 3, theta 35 min)):
+  left-skewed, mode 08:50, mean 08:15, sd 61 min, ~11 % before 07:00, ~6 % after 09:30, none after 10:00. Departure =
+  arrival - DEMAND_CONGESTION (1.3) x free-flow time - a buffer U(0, 10 min). work_start = the desired arrival (the
+  time-to-work-start input and the on-time metric use it). The draws come from a separate per-commuter stream
+  ("seed:id:arrive"); the main stream takes the same two draws as the curve, so homes, workplaces, routes, vehicles
+  and traits are identical with the flag off. GpuPopulation::generate_with takes a full PopConfig.
+- **Data:** the ACS "time leaving home" table (B08302) needs an API key from this machine, so the shape is a
+  documented reversed Gamma fitted by eye to the target (mode 08:45-09:00, long early tail, sharp drop after 09:30).
+  The congestion factor is L08's measured trip time / free-flow (p50 1.30 at 10k, 1.39 at 100k); a per-edge prior-run
+  time table is the refinement.
+- **Alternatives:** keep the curve and add a work start (no distance dependence); reversed log-normal or skew-normal
+  (similar shape, unbounded); per-edge expected times from a prior run (needs a data file per population size).
+- **Metrics:** run 04:30-11:30 (the earliest departures are ~04:35), ARRIVED % = outbound trips arrived / all
+  commuters with a route (no exclusions), ON-TIME % = arrived within +-10 min of the desired arrival.
+- **Numbers (GPU, L08, seed 777, 04:30-11:30, depart_reroute on; curve vs arrival demand):** 10k: ARRIVED 95.5 % vs
+  95.8 %, ON-TIME 87.6 % vs 82.1 % (arrivals p50 5 min early: the buffer), crashed 1.1 % vs 1.3 %, mean trip 17.8 vs
+  18.1 min. The first version (congestion 1.4, buffer 5-15 min, 05:30 start) left 1 % departing before the window and
+  41 % on time (too early); hence 1.3 / 0-10 min / 04:30. 30k and 100k: see the routing handoff.
+- **Tests:** population_gen (JS oracle) uses `PopConfig::js()`; cpu_vs_gpu, flag_effects and junction_obstacle
+  (scenario tests calibrated on the 07:00 curve backlog) use the JS curve population on both backends.
+- **On camera:** "Nobody leaves at a random time: each driver knows when they need to be at work and leaves early
+  enough, so the long-distance commuters are on the road first."
