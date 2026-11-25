@@ -18,6 +18,10 @@
 //                       when that is shorter than the car's reaction delay; the pedals keep the reaction delay
 //   MF_LANE_DROP_HOP    lane_drop_hop: a strict hop from a lane that continues onto no out-edge takes the strict out-edge
 //                       its lane overshoots least (EV_MISSED if not the planned one; JS: the planned edge, strict lat)
+//   MF_DIVERGE_GIVEUP   diverge_giveup: a car stopped > 30 s within 30 m of a route lane end at a strict diverge, whose
+//                       lane continues onto another strict out-edge, takes that edge (EV_MISSED via its current edge,
+//                       repeated every 60 s while it stays stopped; the host re-plans [edge, took, ...] and SET_ROUTE
+//                       lands while it is still stopped there)
 //   MF_ROLLBACK         hill_rollback: a driving car that drive + brake + rolling resistance can't hold on the grade rolls
 //                       backwards (brakes push forwards while rolling back, hold it at rest against the grade; rolling
 //                       resistance opposes it); clamped at s 0 of its edge with speed 0
@@ -188,4 +192,32 @@
 //#patch rollback-s0
       var s = max(0.0, st.s);
       if (MF_ROLLBACK && st.s < 0.0 && v.speed < 0.0) { v.speed = 0.0; }   // hill_rollback: rolled back to the edge start
+//#end
+//#orig diverge-giveup
+      if (st.u < 0.2 && abs(st.v) < 0.2) { if (v.stoppedSince < 0.0) { v.stoppedSince = now; } } else { v.stoppedSince = -1.0; }
+//#end
+//#patch diverge-giveup
+      if (st.u < 0.2 && abs(st.v) < 0.2) { if (v.stoppedSince < 0.0) { v.stoppedSince = now; } } else { v.stoppedSince = -1.0; }
+      // diverge_giveup (bayenv-sim vehicle.rs diverge_giveup, DECISIONS.md 62): stuck at a lane end of my route where my
+      // lane leads onto another out-edge: miss the exit (the re-plan from that edge is the host's missed-exit reroute)
+      if (MF_DIVERGE_GIVEUP && P.hasLG != 0u && vConn(v) < 0 && v.refuelState == 0u && v.laneEndSide != 0 && v.laneEndDist < 30.0 && v.stoppedSince >= 0.0) {
+        let w = now - v.stoppedSince;
+        let nx = v.routePos + 1u;
+        if (w > 30.0 && floor((w - 30.0) / 60.0) != floor((w - dt - 30.0) / 60.0) && nx < pi.routeLen) {
+          let en0 = routeEdge(pi, nx); let le = eLength(v.edge);
+          if (hopMap(v.edge, en0).x == 1) {
+            let ln = i32(clamp(floor(v.lat / laneWAt(v.edge, le)), 0.0, f32(eLanes(v.edge)) - 1.0));
+            let ml = mapLane(v.edge, en0, ln);
+            if (ml < 0 || ml >= i32(eLanes(en0))) {
+              let nd = eTo(v.edge);
+              for (var q = outStart(nd); q < outStart(nd + 1u); q = q + 1u) {
+                let o = outEdge(q);
+                if (o == en0 || i32(o) == eRev(v.edge) || hopMap(v.edge, o).x != 1) { continue; }
+                let l3 = mapLane(v.edge, o, ln);
+                if (l3 >= 0 && l3 < i32(eLanes(o))) { emit(EV_MISSED, i, o | 0x80000000u, v.edge); break; }
+              }
+            }
+          }
+        }
+      }
 //#end

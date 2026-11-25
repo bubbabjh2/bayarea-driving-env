@@ -1468,8 +1468,73 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
 - **Numbers (GPU, L08, seed 777, 04:30-11:30, depart_reroute on; curve vs arrival demand):** 10k: ARRIVED 95.5 % vs
   95.8 %, ON-TIME 87.6 % vs 82.1 % (arrivals p50 5 min early: the buffer), crashed 1.1 % vs 1.3 %, mean trip 17.8 vs
   18.1 min. The first version (congestion 1.4, buffer 5-15 min, 05:30 start) left 1 % departing before the window and
-  41 % on time (too early); hence 1.3 / 0-10 min / 04:30. 30k and 100k: see the routing handoff.
+  41 % on time (too early); hence 1.3 / 0-10 min / 04:30. 30k: ARRIVED 85.8 % vs 86.3 %, ON-TIME 78.4 % vs 74.3 %,
+  crashed 3.6 % vs 4.5 %, mean trip 17.5 vs 18.8 min. 100k (arrival demand): ARRIVED 54.7 %, ON-TIME 46.2 %, crashed
+  9.2 %, mean trip 18.1 min (wall 4.6 h); the curve 100k run is in the routing handoff. Arrival demand costs ~4 points
+  on time at 30k (the 0-10 min buffer meets more congestion than the 1.3 factor assumes) and is kept for realism.
 - **Tests:** population_gen (JS oracle) uses `PopConfig::js()`; cpu_vs_gpu, flag_effects and junction_obstacle
   (scenario tests calibrated on the 07:00 curve backlog) use the JS curve population on both backends.
 - **On camera:** "Nobody leaves at a random time: each driver knows when they need to be at work and leaves early
   enough, so the long-distance commuters are on the road first."
+
+## 61. Bounded-detour system-optimal nudge at departure (`detour_eps`, default 0.05)
+
+- **Why:** the user's idea, after Google Research's field study ("Urban congestion relief experiments through
+  routing-app interventions", Nature Cities 2026). They targeted the most congested segments and nudged only the trips
+  that would cross them onto alternatives of similar time and road type. Under 2 % of trips were rerouted, and
+  citywide speeds still improved.
+- **Model:** this runs after depart_reroute (DECISIONS.md 59), in the same spawn pass on both backends (bayenv-sim
+  Sim::depart_routes, GPU host depart_routes).
+  - Jam edges: edges whose live EMA speed is below DETOUR_JAM_RATIO = 0.3 x the limit (`detour_jam`).
+  - A trip whose chosen route (population route, or its traffic-aware route) crosses a jam edge is routed again on
+    MARGINAL costs: free-flow + penalty x (1 + DETOUR_MARGINAL), where DETOUR_MARGINAL = 4 is the BPR power-4
+    derivative x dt/dx = 4 (t - t0). This uses one more parallel router batch.
+  - The trip takes the alternative only when all three hold:
+    - its own expected time (free-flow + penalty) is at most (1 + eps) x the chosen route's;
+    - it lowers the marginal cost by at least DEPART_REROUTE_GAIN = 60 s;
+    - its main road rank (the HIGHWAY_RANK carrying the most length, `detour_main_rank`) is the same.
+  - Counted in Counters::depart_nudges. Deterministic: a pure function of the penalty map, applied in order.
+    eps 0 = off (the depart_reroute choice). 0 in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** iterative system-optimal assignment (every edge is under capacity in a BPR sense, DECISIONS.md 59);
+  nudging every trip (not the study's design, and it moves the jams); a stochastic split between routes.
+- **Numbers (GPU, L08, seed 777, 04:30-11:30, arrival demand; arrived / on-time / crashed / mean trip of arrivals):**
+  - 30k, diverge_giveup off: eps 0 86.3 / 74.3 / 4.5 % / 18.8 min; eps 0.05 85.5 / 74.6 / 4.2 % / 18.5 min, with
+    6.8 % of trips nudged (2,044 of 29,996). Neutral within noise.
+  - The 100k runs (eps 0.05 / 0.10 with diverge_giveup on, baseline 58.0 / 48.1 / 9.5 %) are in the routing handoff.
+  - The jams at density are discharge failures (box gridlock and lane ends, DECISIONS.md 62), not route overload, so
+    spreading demand has little to work on.
+- **On camera:** "Like the Google study: only drivers headed into a jam get offered a route at most 5 % slower that is
+  better for everyone."
+
+## 62. A car stuck at the wrong-lane end of a diverge misses its exit (`diverge_giveup`, default on)
+
+- **Why:** at 100k commuters most freeway queues were held by an L08 car stopped 1-17 m before a lane end, for
+  40-120 min.
+  - The leader-chain dump shows 5 of the 6 top freeway heads are at strict diverges where the car's lane continues
+    onto the OTHER branch: it is in the wrong lane for its exit and waits forever for a gap.
+  - The lane end is a route lane end, not missing pavement. The lane-end obstacle (leader -2) holds it at the gore.
+  - Real drivers who cannot get over take the other branch, and the navigation reroutes them.
+- **Model:** a navigation-level fallback only. It does not choose or force lanes and does not assist lane changes:
+  getting into the right lane stays a driving skill the policy must learn.
+  - Trigger: a driving car stopped > DIVERGE_GIVEUP_WAIT = 30 s, within DIVERGE_GIVEUP_DIST = 30 m of a lane end of
+    its route, where the route's next edge is a strict hop its lane does not map onto but another strict out-edge
+    takes it.
+  - It then gets a missed exit onto that edge while still standing:
+    - CPU (Sim::diverge_giveup, after integrate): a vs.missed entry, re-planned at once to [edge, took, path]
+      (needs replan_at_missed_event).
+    - GPU (kernels/model_integrate.wgsl MF_DIVERGE_GIVEUP): EV_MISSED via the current edge; the host's missed-exit
+      reroute SET_ROUTEs [edge, took, path] while the car still stands there.
+  - Checked again every 60 s of standing. f32 times on both backends. Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** a courtesy gap or an assisted merge (rejected by the user: lane choice is the AI's skill); a
+  fine-tune on lane-end scenes (no training tonight); dropping the lane-end obstacle (the car would drive on into the
+  other branch with its old route).
+- **Numbers (GPU, L08, seed 777, 100k, 04:30-11:30, arrival demand, depart_reroute on, eps 0):**
+  - off: ARRIVED 54.7 %, ON-TIME 46.2 %, crashed 9.2 %, mean trip 18.1 min.
+  - on: 58.0 % / 48.1 % / 9.5 % / 19.5 min (+3.3 points arrived), with 17,893 missed exits.
+- **Tests:** `bayenv-gpu/tests/diverge_giveup.rs` places a car stopped 10 m before a strict diverge in a lane that
+  leads onto the unplanned branch, on both backends.
+  - Off: no change.
+  - On: nothing at 20 s; by 40 s the CPU route is [e, took, ...] and the GPU has reported one EV_MISSED; the car is
+    still standing on e.
+- **On camera:** "Stuck in the wrong lane at an exit? Real drivers give up, take the next exit and let the GPS fix it.
+  Ours do too, instead of blocking the freeway for an hour."

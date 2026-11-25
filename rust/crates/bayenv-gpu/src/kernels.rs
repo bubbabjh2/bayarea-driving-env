@@ -225,7 +225,7 @@ pub struct ModelFixes {
     pub cpu_connector_join: bool, pub contact_tangent: bool,
     pub wreck_real_mass: bool, pub curvature_dynamics: bool, pub wreck_end_stop: bool, pub contact_episodes: bool,
     pub connector_barrier: bool, pub box_barrier: bool, pub brake_hold: bool, pub heavy_brakes: bool, pub barrier_soft_push: bool, pub impact_reverse: bool,
-    pub static_hold: bool, pub idle_creep: bool, pub mountable_kerbs: bool, pub lane_drop_hop: bool, pub hill_rollback: bool,
+    pub static_hold: bool, pub idle_creep: bool, pub mountable_kerbs: bool, pub lane_drop_hop: bool, pub diverge_giveup: bool, pub hill_rollback: bool,
     /// GpuOptions::obs_after_step (kernels/model_sense.wgsl MF_OBS_AFTER: the delay-compensation window after integrate)
     pub obs_after_step: bool,
     /// GpuOptions::guide_in_box (kernels/model_sense.wgsl MF_GUIDE_BOX)
@@ -279,10 +279,10 @@ impl ModelFixes {
     pub fn all() -> ModelFixes {
         ModelFixes { cpu_connector_join: true, contact_tangent: true, wreck_real_mass: true, curvature_dynamics: true, wreck_end_stop: true, contact_episodes: true,
             connector_barrier: true, box_barrier: true, brake_hold: true, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, spawn_clearance: true,
-            static_hold: true, idle_creep: true, mountable_kerbs: true, lane_drop_hop: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, deadlock_policy: true, gradual_tow: true, junction_priority: true, junction_priority_inputs: true, control_past_stop: true, steer_delay_steps: Some(3) }
+            static_hold: true, idle_creep: true, mountable_kerbs: true, lane_drop_hop: true, diverge_giveup: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, deadlock_policy: true, gradual_tow: true, junction_priority: true, junction_priority_inputs: true, control_past_stop: true, steer_delay_steps: Some(3) }
     }
     /// kernels/model_integrate.wgsl is applied (any of its flags on)
-    pub fn integrate_on(&self) -> bool { self.curvature_dynamics || self.wreck_end_stop || self.brake_hold || self.heavy_brakes || self.impact_reverse || self.static_hold || self.idle_creep || self.lane_drop_hop || self.steer_delay_steps.is_some() || self.hill_rollback }
+    pub fn integrate_on(&self) -> bool { self.curvature_dynamics || self.wreck_end_stop || self.brake_hold || self.heavy_brakes || self.impact_reverse || self.static_hold || self.idle_creep || self.lane_drop_hop || self.diverge_giveup || self.steer_delay_steps.is_some() || self.hill_rollback }
     /// kernels/model_contacts.wgsl is applied (any of its flags on)
     pub fn contacts_on(&self) -> bool { self.wreck_real_mass || self.contact_episodes || self.connector_barrier || self.box_barrier || self.barrier_soft_push || self.impact_reverse || self.mountable_kerbs || self.hill_rollback }
 }
@@ -304,7 +304,7 @@ fn model_patches_inner(src: String, file: &str, m: &ModelFixes) -> String {
         "integrate" => {
             let src = if m.cpu_connector_join { patch_text(&src, "cpu_connector_join") } else { src };
             if !m.integrate_on() { return src; }
-            mf_consts(&[("HEAVY_BRAKES", m.heavy_brakes), ("BRAKE_HOLD", m.brake_hold), ("IMPACT_REVERSE", m.impact_reverse), ("WRECK_END_STOP", m.wreck_end_stop), ("CURVATURE", m.curvature_dynamics), ("STATIC_HOLD", m.static_hold), ("IDLE_CREEP", m.idle_creep), ("LANE_DROP_HOP", m.lane_drop_hop), ("ROLLBACK", m.hill_rollback)])
+            mf_consts(&[("HEAVY_BRAKES", m.heavy_brakes), ("BRAKE_HOLD", m.brake_hold), ("IMPACT_REVERSE", m.impact_reverse), ("WRECK_END_STOP", m.wreck_end_stop), ("CURVATURE", m.curvature_dynamics), ("STATIC_HOLD", m.static_hold), ("IDLE_CREEP", m.idle_creep), ("LANE_DROP_HOP", m.lane_drop_hop), ("DIVERGE_GIVEUP", m.diverge_giveup), ("ROLLBACK", m.hill_rollback)])
                 + &format!("const MF_STEER_DELAY: i32 = {};\n", m.steer_delay_steps.map_or(-1, |k| k as i32))
                 + &patch_text(&src, "model_integrate")
         }
@@ -458,7 +458,7 @@ mod tests {
         let sp = super::model_patches(super::load("spawn"), "spawn", &all);
         assert!(sp.contains("v.routePos = k0;") && sp.contains("bitcast<f32>(q.p1)"));
         assert_eq!(super::model_patches(super::load("spawn"), "spawn", &ModelFixes::default_model()), super::load("spawn"), "spawn_clearance off: the JS kernel");
-        let one: [fn(&mut ModelFixes); 38] = [|m| m.control_past_stop = true, |m| m.junction_priority_inputs = true, |m| m.junction_priority = true, |m| m.gradual_tow = true, |m| m.wreck_lane_core = true, |m| m.wreck_side_pass = true, |m| m.scene_lane_end = true, |m| m.single_lane_squeeze = true, |m| m.deadlock_policy = true, |m| m.box_barrier = true, |m| m.lane_drop_hop = true, |m| m.wreck_real_mass = true, |m| m.curvature_dynamics = true, |m| m.wreck_end_stop = true, |m| m.contact_episodes = true,
+        let one: [fn(&mut ModelFixes); 39] = [|m| m.diverge_giveup = true, |m| m.control_past_stop = true, |m| m.junction_priority_inputs = true, |m| m.junction_priority = true, |m| m.gradual_tow = true, |m| m.wreck_lane_core = true, |m| m.wreck_side_pass = true, |m| m.scene_lane_end = true, |m| m.single_lane_squeeze = true, |m| m.deadlock_policy = true, |m| m.box_barrier = true, |m| m.lane_drop_hop = true, |m| m.wreck_real_mass = true, |m| m.curvature_dynamics = true, |m| m.wreck_end_stop = true, |m| m.contact_episodes = true,
             |m| m.connector_barrier = true, |m| m.brake_hold = true, |m| m.heavy_brakes = true, |m| m.barrier_soft_push = true, |m| m.impact_reverse = true, |m| m.spawn_clearance = true,
             |m| m.static_hold = true, |m| m.idle_creep = true, |m| m.steer_delay_steps = Some(3), |m| m.mountable_kerbs = true, |m| m.hill_rollback = true, |m| m.obs_after_step = true, |m| m.guide_in_box = true, |m| m.obs_ring_fix = true, |m| m.junction_obstacle = true, |m| m.waits_prev_step = true, |m| m.box_standstill = true, |m| m.lane_end_into = true, |m| m.junction_cand_cap = true, |m| m.sense_list_behind = true, |m| m.guide_odometer = true, |m| m.sector_snap = true, |m| m.guide_stop_spawn = true];
         let se = super::model_patches(super::load("sense"), "sense", &all);

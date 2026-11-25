@@ -637,14 +637,44 @@ impl GpuSim {
         let paths = self.router.as_ref().unwrap().route_batch(&qs);
         let cost = |x: &mut dyn Iterator<Item = usize>| x.fold(0.0, |t, e| t + g.length[e] / g.speed_limit[e] + pen.get(&(e as u32)).copied().unwrap_or(0.0));
         let mut n = 0;
+        // (dep index, chosen rest of route, its own cost) of every job, for the bounded-detour pass
+        let mut chosen: Vec<(usize, Vec<usize>, f64)> = Vec::with_capacity(jobs.len());
         for (&(i, ..), p) in jobs.iter().zip(paths) {
-            let Some(p) = p else { continue }; if p.is_empty() { continue; }
             let k = deps[i].0 as usize; let r = &pop.route_flat[pop.route_offset[k] as usize..pop.route_offset[k + 1] as usize];
-            if cost(&mut p.iter().map(|&e| (e & 0xFFFFF) as usize)) > cost(&mut r[1..].iter().map(|&e| e as usize)) - bayenv_sim::sim::DEPART_REROUTE_GAIN { continue; }
-            let mut nr = Vec::with_capacity(p.len() + 1); nr.push(r[0]); nr.extend(p.iter().map(|&e| e as i32));
-            out[i] = Some(nr); n += 1;
+            let rest: Vec<usize> = r[1..].iter().map(|&e| e as usize).collect(); let c0 = cost(&mut rest.iter().copied());
+            let p = p.filter(|p| !p.is_empty()).map(|p| p.iter().map(|&e| (e & 0xFFFFF) as usize).collect::<Vec<usize>>());
+            match p { Some(p) if cost(&mut p.iter().copied()) <= c0 - bayenv_sim::sim::DEPART_REROUTE_GAIN => {
+                let c = cost(&mut p.iter().copied());
+                let mut nr = Vec::with_capacity(p.len() + 1); nr.push(r[0]); nr.extend(p.iter().map(|&e| e as i32));
+                out[i] = Some(nr); n += 1; chosen.push((i, p, c));
+            } _ => chosen.push((i, rest, c0)) }
         }
         self.counters.depart_reroutes += n;
+        let eps = self.opts.detour_eps;
+        if eps > 0.0 {
+            // bounded detour (DECISIONS.md 61): trips whose chosen route crosses a jam edge, routed on marginal costs
+            let jam = |e: usize| pen.get(&(e as u32)).is_some_and(|&p| bayenv_sim::sim::detour_jam(p, g.length[e], g.speed_limit[e]));
+            let cand: Vec<&(usize, Vec<usize>, f64)> = chosen.iter().filter(|c| c.1.iter().any(|&e| jam(e))).collect();
+            if !cand.is_empty() {
+                let m = 1.0 + bayenv_sim::sim::DETOUR_MARGINAL;
+                let plm: Vec<(u32, f64)> = pl.iter().map(|&(e, p)| (e, p * m)).collect();
+                let mcost = |x: &[usize]| x.iter().fold(0.0, |t, &e| t + g.length[e] / g.speed_limit[e] + m * pen.get(&(e as u32)).copied().unwrap_or(0.0));
+                let rank = |x: &[usize]| bayenv_sim::sim::detour_main_rank(x.iter().map(|&e| (g.rank[e] as i32, g.length[e])));
+                let qm = bayenv_world::nav::RouteQuery { avoid: &[], penalty: &plm };
+                let qs: Vec<(usize, usize, bayenv_world::nav::RouteQuery)> = cand.iter().map(|c| { let r0 = { let k = deps[c.0].0 as usize; pop.route_flat[pop.route_offset[k] as usize] as usize }; (g.to[r0] as usize, g.to[*c.1.last().unwrap()] as usize, qm) }).collect();
+                let paths = self.router.as_ref().unwrap().route_batch(&qs);
+                let mut nn = 0;
+                for (c, p) in cand.iter().zip(paths) {
+                    let Some(p) = p else { continue }; if p.is_empty() { continue; }
+                    let p: Vec<usize> = p.iter().map(|&e| (e & 0xFFFFF) as usize).collect();
+                    if p == c.1 || cost(&mut p.iter().copied()) > (1.0 + eps) * c.2 || mcost(&p) > mcost(&c.1) - bayenv_sim::sim::DEPART_REROUTE_GAIN || rank(&p) != rank(&c.1) { continue; }
+                    let k = deps[c.0].0 as usize; let r0 = pop.route_flat[pop.route_offset[k] as usize];
+                    let mut nr = Vec::with_capacity(p.len() + 1); nr.push(r0); nr.extend(p.iter().map(|&e| e as i32));
+                    out[c.0] = Some(nr); nn += 1;
+                }
+                self.counters.depart_nudges += nn;
+            }
+        }
         out
     }
 

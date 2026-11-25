@@ -453,7 +453,7 @@ impl VehicleStore {
         self.heading[i] = (jm::atan2(out.hz, out.hx) - f(self.heading_rel[i])) as f32;
     }
 
-    fn set_missed(&mut self, i: usize, m: Missed) {
+    pub(crate) fn set_missed(&mut self, i: usize, m: Missed) {
         if let Some(p) = self.missed.iter_mut().find(|p| p.0 == i) { p.1 = m; } else { self.missed.push((i, m)); }
     }
 
