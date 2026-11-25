@@ -1584,3 +1584,30 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
     <= 3 m (cars touching in the box): physical tangles that no priority rule can resolve.
 - **On camera:** "The referee had already waved the car through, but its eyes still showed the other car in the way.
   Once we fixed what it sees, half the gridlocks dissolve on their own."
+
+## 64. Input version 5: GPS-style lane guidance (`ObsMode::V5`, opt in)
+- **Why:** at 100k with L08, about 5 % of the failures are freeway cars at the wrong-lane end of an exit, and 3.5 %
+  are surface lane ends. The v3 / v4 row shows the next maneuver (type, distance, a left / right hint) and the own
+  lane's end at <= 450 m, but not which lanes lead on. A three-lane move to an exit needs about 1 km of warning. A
+  human driver gets that from the navigation app's lane arrows.
+- **What:** `ObsMode::V5` (GPU) / `V4Encoder::new_v5` (CPU) / obs "v5" (Python) = the v4 row (1886) + 16 floats
+  (OBS5 = 1902). Code: `bayenv-sim/src/lane_guide.rs` (the definition), `bayenv-gpu/kernels/perceive4.wgsl`
+  laneGuideBlock.
+  - The route is walked from the car's lane (at most 48 hops, 2 km). Every lane of the current edge is followed by
+    lane keeping: strict hops shift, scaled hops scale, junctions use the lane's movement (a preferred one where the
+    sim would otherwise divert the car: multi-lane in-edge >= 80 m). The first hop where some lane stops leading on
+    is the decision point (a turn, an exit, a lane drop).
+  - Revealed gradually and only near it. need = signed lane changes to the nearest valid lane. Freeway (decision
+    in-edge limit >= 22 m/s): coarse "keep left / right" + distance from 2 km; the lane set from 500 + 400 m per lane
+    change. Surface: coarse from 300 m; lane set from 100 + 75 m per lane change.
+  - Block: coarse flag, keep left, keep right, distance / 2000, fine flag, my lane valid, need / 4, metres per
+    lane change / 1000, valid flags for my lane -3..+3, freeway flag.
+  - Information only. The sim never picks or forces a lane; before the reveal the block is zero and the AI picks
+    lanes freely.
+- **Alternatives:** a lane assist in the sim (ruled out: the AI must drive); showing the lane set at any distance
+  (it would turn every car into an early lane-changer, and real drivers do not know a turn 5 km away); a single
+  "target lane" input (hides that several lanes are fine, so every car would pile into one).
+- **Tests:** `bayenv-gpu/tests/obs_v5_parity.rs` (the v4 parity test at V5 width; the lane block must be exercised:
+  at 10k, ~8 % of rows get the coarse hint and ~2 % the lane set). Lane block max |CPU - GPU| = 2e-6.
+- **On camera:** "We gave the AI what your phone gives you: 'keep right, use the two right lanes', a kilometre
+  before the exit, and not a moment earlier."
