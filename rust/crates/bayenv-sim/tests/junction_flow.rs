@@ -119,3 +119,24 @@ fn control_past_stop_keeps_inside_while_held_in_the_box() {
     assert_eq!(js, -1, "the JS forgets the intersection after 15 s");
     assert_eq!(on, 7, "control_past_stop: still inside while held in the box");
 }
+
+#[test]
+fn deadlock_inputs_hide_the_partner_a_creeping_car_passes() {
+    // DECISIONS.md 63: B (4 m from the point) sees A as its junction conflict and obstacle; once the deadlock breaker has B
+    // creep on past A (creep_until / creep_ignore, as leaders.rs break_deadlocks sets them), inputs 65..67 and the junction
+    // obstacle leave A out (deadlock_inputs), as yieldRequired (input 62) already did; the JS / flag off keep A.
+    use bayenv_sim::obs::{junction_obs, JunctionObs};
+    use bayenv_sim::sim::SimOpts;
+    let view = |o: SimOpts, creep: bool| {
+        let (mut sim, a, b) = crossing_pair(o)?;
+        if creep { let cap = sim.vs.capacity; sim.creep_until.resize(cap, 0.0); sim.creep_ignore.resize(cap, -1); sim.creep_until[b] = sim.time + 10.0; sim.creep_ignore[b] = a as i32; }
+        let mut jb = JunctionObs::default(); junction_obs(&sim, b, &mut jb); Some((jb, a))
+    };
+    let Some((plain, a)) = view(SimOpts::default(), false) else { return };
+    let (off, _) = view(SimOpts { deadlock_inputs: false, ..SimOpts::default() }, true).unwrap();
+    let (on, _) = view(SimOpts::default(), true).unwrap();
+    eprintln!("B creeping past A: off distance {:.1} / obstacle {}; on {:.1} / {}", off.distance, off.ob_partner, on.distance, on.ob_partner);
+    assert!(plain.distance < 1e8 && plain.ob_partner == a as i32, "not creeping: A is B's conflict and obstacle");
+    assert!(off.distance < 1e8 && off.ob_partner == a as i32, "flag off: creeping B still sees A");
+    assert!(on.distance > 1e8 && on.ob_partner < 0, "deadlock_inputs: creeping B leaves its partner A out");
+}

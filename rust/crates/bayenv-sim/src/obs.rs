@@ -356,7 +356,10 @@ pub fn junction_obs(sim: &Sim, i: usize, out: &mut JunctionObs) {
             let on_it = jm::abs(dj) < f(vs.hl[j]) + f(vs.hw[i]) + 0.5;
             let ttc = if on_it { 0.0 } else { dj / jm::max(0.1, f(vs.speed[j])) };
             let stopped = vs.state[j] != STATE_DRIVING || vs.speed[j] < 0.5;
-            let waits = sim.opts.junction_priority && junction_yields_to_me(vs, i, j, di, dj, on_it);
+            let mut waits = sim.opts.junction_priority && junction_yields_to_me(vs, i, j, di, dj, on_it);
+            // deadlock_inputs: the stopped partner the breaker has me creep past waits for me (GPU MF_DL_IN)
+            if sim.opts.junction_priority && sim.opts.deadlock_inputs && !waits && vs.state[j] == STATE_DRIVING && vs.speed[j] < 0.5 && sim.opts.deadlock_break > 0.0
+                && sim.creep_until.len() > i && sim.creep_until[i] > sim.time && sim.creep_ignore[i] == j as i32 { waits = true; }
             // junction_priority_inputs: inputs 65..67 leave it out too (the policies stop on them directly)
             if di < out.distance && !(waits && sim.opts.junction_priority_inputs) { out.distance = jm::max(0.0, di); out.time_to_conflict = ttc; out.stopped = stopped; }
             if di < out.ob_distance && !waits {

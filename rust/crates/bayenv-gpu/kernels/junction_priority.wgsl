@@ -5,7 +5,8 @@
 // the junction obstacle (own-ahead injection, `jobst`) leaves out a stopped (driving, < 0.5 m/s) conflicting car j
 // that waits for me: I am nearer the conflict point than j's front by more than 0.5 m, or as near and the lower slot;
 // when j is on the point only if my front is past it too and I am the lower slot. jobst word 2 = that obstacle car + 1
-// (the deadlock breaker's wait partner, kernels/junction_priority_dl.wgsl).
+// (the deadlock breaker's wait partner, kernels/junction_priority_dl.wgsl). MF_DL_IN (deadlock_inputs, DECISIONS.md 63):
+// a car the breaker has creep on treats its stopped partner as a car that waits for it.
 //#orig vars
   var mouth = 1e9; var dist = 1e9; var ttc = 1e9; var stopped = false;
 //#end
@@ -22,6 +23,9 @@
             let mine = max(0.0, di); let theirs = max(0.0, dj - hlOf(j));
             if (onIt) { waits = di <= 0.0 && i < j; } else { waits = mine + 0.5 < theirs || (abs(mine - theirs) <= 0.5 && i < j); }
           }
+          // MF_DL_IN (deadlock_inputs, DECISIONS.md 63): while the deadlock breaker has me creep on (ctl 33 = until, 34 = the
+          // partner), the stopped partner I creep past waits for me (bayenv-sim obs.rs junction_obs, Sim::creep_until)
+          if (MF_DL_IN && !waits && vj.state == DRIVING && vj.speed < 0.5 && P.dlBreak != 0u && bitcast<f32>(ctl[i * CW + 33u]) > simTime() && ctl[i * CW + 34u] == j) { waits = true; }
           // MF_JUNC_PRIO_IN (junction_priority_inputs): inputs 65..67 leave it out too
           if (!(waits && MF_JUNC_PRIO_IN) && di < dist) { dist = max(0.0, di); ttc = select(dj / max(0.1, vj.speed), 0.0, onIt); stopped = vj.state != DRIVING || vj.speed < 0.5; }
           if (!waits && di < odist) { odist = max(0.0, di); ottc = select(dj / max(0.1, vj.speed), 0.0, onIt); ostopped = vj.state != DRIVING || vj.speed < 0.5; opart = i32(j); }

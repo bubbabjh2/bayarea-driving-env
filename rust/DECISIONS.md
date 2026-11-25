@@ -1538,3 +1538,33 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
     still standing on e.
 - **On camera:** "Stuck in the wrong lane at an exit? Real drivers give up, take the next exit and let the GPS fix it.
   Ours do too, instead of blocking the freeway for an hour."
+
+## 63. A car the deadlock breaker sends first does not see its partner in the junction inputs (`deadlock_inputs`, default on)
+
+- **Date:** 2026-11-25
+- **Why:** after entry 62, 34 % of the 42k non-arrivals at 100k (GPU, L08, 04:30-11:30) queued behind about 1,040
+  junction heads: stopped > 60 min, leader -3 (a junction yield), input 67 = 1 (the conflicting car stopped).
+  - 412 of 1,031 heads in the final snapshot had gap 8.0 m: the deadlock breaker (entry 51, deadlock_policy) had
+    chosen them to go first and moved their blocker to 8 m ahead.
+  - Their junction inputs still showed the partner they were told to pass: input 65 (conflict distance) < 3 m, 67 = 1,
+    and the junction obstacle (entry 45) in the own-ahead slot. L08 held (brake ~0.4, gas 0), the creep expired after
+    10 s, the breaker fired again, for ever.
+  - The breaker already removed that partner from yieldRequired (input 62, sim.js ctx.yieldRequired); the other
+    junction inputs disagreed with it. This is an obs consistency fix: what the AI decides is unchanged.
+- **Fix:** while a car's creep record is live (CPU Sim::creep_until > now, partner creep_ignore; GPU ctl 33 / 34
+  from jdlApply), a stopped (driving, < 0.5 m/s) partner counts as a car that waits for it (the entry 55 / 57 rule).
+  - It leaves the junction obstacle and, with junction_priority_inputs, inputs 65..67.
+  - A partner that starts moving or crashes is seen again.
+  - Needs junction_priority and deadlock_break > 0. CPU: obs.rs junction_obs. GPU: kernels/junction_priority.wgsl
+    MF_DL_IN (jyield).
+  - Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** letting the breaker ignore the obs, i.e. forcing pedals (that changes what the AI decides);
+  a breaker that moves cars (a teleport); priority to the car already in the box (entries 55 / 57 already do this by
+  geometry; the remaining heads are loops the breaker detects).
+- **Tests:**
+  - `bayenv-sim/tests/junction_flow.rs` deadlock_inputs_hide_the_partner_a_creeping_car_passes: B waits for A, 4 m from
+    the point. B sees A; with a creep record past A, inputs 65..67 and the obstacle leave A out; with the flag off
+    they keep it.
+  - `bayenv-gpu/tests/deadlock_inputs.rs`: the same pair imported into the GPU, with ctl 33 / 34 written for B. B's
+    input 65 is 0.079 without the record and with the flag off, and 1.0 with the flag.
+- **Numbers:** see below (GPU 100k A/B against entry 62's run).
