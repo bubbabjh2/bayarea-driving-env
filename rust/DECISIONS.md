@@ -1413,3 +1413,34 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
 - **Tests:** physics / sample-based tests that measure against the trait delay run with the flag off (physics_fixes,
   hill, pedals, junction_obstacle, wreck_flow, flag_effects, obs_v3_parity). No A/B run for 0.3 s itself.
 - **On camera:** "Our drivers react in three tenths of a second: superhuman, on purpose."
+
+## 59. Traffic-aware route choice at departure (`depart_reroute`, default on)
+
+- **Why:** routes are baked into the population at free-flow cost (entry on routing in the 2026-11-22 scale audit), so
+  new departures drive straight into existing jams; the live penalty map was used only for cars already stuck
+  (stopped > 90 s, once per 300 s). At 100k commuters (L08 policy, seed 777, 06:00, 3 h) only 53.5 % of the trips
+  that had time to finish (leg 0, depart + 1.5 x free-flow <= window end) arrived, falling from 90 % under 2 km to
+  21 % over 50 km; most failures were still driving, in jams.
+- **Diagnosis:** no edge is over capacity under the population routes (busiest 0.78, motorway p99 0.18), so a static
+  assignment (MSA / Frank-Wolfe with BPR delays) would not move routes. With collisions off the same run reached only
+  57.4 %: the jams are discharge failures (queue heads on freeways are cars stopped at a lane end that never merge),
+  not overload and not wrecks. Rerouting cannot fix a stuck head, but it keeps new trips out of the frozen queues.
+- **Model:** at departure (bayenv-sim Sim::spawn / Sim::depart_routes; GPU host enqueue_spawns / depart_routes), a
+  trip whose population route crosses an edge with a live traffic penalty (the existing reroute EMA, sampled every
+  60 s: penalty = len / max(0.5, v) - len / limit on edges below 0.7 x limit) is routed again from its first edge
+  with the penalties (A* weight 1.25, no avoid set). It takes the new route only when free-flow time + penalty is at
+  least DEPART_REROUTE_GAIN = 60 s lower than the rest of its route (the stuck-car margin). Queries of one spawn pass
+  run as one parallel router batch and are applied in order; the result is a pure function of the penalty map, so
+  runs stay deterministic. CPU: the route chosen at the first spawn attempt is kept until the trip spawns (like a GPU
+  queue entry). Counted in Counters::depart_reroutes. Needs `reroute`. Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** (b) periodic en-route rerouting of every car (more A*, and stuck cars cannot leave a queue
+  anyway); (c) iterative static assignment (no edge is congested in a BPR sense, see above); stochastic route
+  choice (spreads load but ignores where jams actually are).
+- **Numbers (GPU, L08, seed 777, 06:00, 3 h, fair metric, arrived / crashed):** 30k: off 83.9 % / 2.6 %, on 90.1 % /
+  2.3 %. 10k: off 96.9 % / 0.7 %, on 97.7 % / 0.7 %. 100k: off 53.5 % / 6.3 %, on 64.8 % / 7.4 % (+11.3 points; > 50 km trips unchanged at ~20 %). Wall time
+  +30-55 % (30k 1,922 -> 2,986 s; 100k 5,084 -> 6,584 s), from the A* queries.
+- **Tests:** junction_obstacle (a CPU / GPU scenario comparison) runs with the flag off.
+- **Policy:** the new route replaces the population route before the car starts, as the stuck reroute already does, so
+  route-relative inputs (guidance, traffic ahead) stay consistent; policies trained on static routes see more
+  surface-street driving, which a short fine-tune can cover.
+- **On camera:** "Before a car leaves, it checks live traffic, like Maps does, and skips the jams it can see."

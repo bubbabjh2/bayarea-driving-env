@@ -27,6 +27,9 @@ pub const FAST_REACTION_S: f64 = 0.3;
 pub const STEER_DELAY: f64 = 0.15;
 /// skip_stale_departures: a trip departing more than this long (s) before the run's start is not run
 pub const STALE_DEPART: f64 = 5.0;
+/// depart_reroute: a departure takes the traffic-aware route only when it saves at least this much (s, free-flow time +
+/// live penalty), the same margin as the stuck-car reroute
+pub const DEPART_REROUTE_GAIN: f64 = 60.0;
 
 /// SIM_DEFAULTS (the step-relevant keys).
 #[derive(Clone, Debug)]
@@ -85,6 +88,10 @@ pub struct SimOpts {
     /// 100k commuters, twice the busiest real 15 min): trips departing more than STALE_DEPART s before the start are
     /// skipped (counted in Counters::stale_departures; their commuters stay unfinished).
     pub skip_stale_departures: bool,
+    /// Routing (default ON; DECISIONS.md 59): at departure, a trip whose population route crosses an edge with a live
+    /// traffic penalty (the reroute EMA, sampled every 60 s) is routed again from its first edge with the penalties and
+    /// takes that route when it saves at least DEPART_REROUTE_GAIN s (Counters::depart_reroutes). Needs `reroute`.
+    pub depart_reroute: bool,
     /// run the per-car physics of a step on the rayon pool (results identical; worth it above ~1k moving cars)
     pub parallel: bool,
     /// Model fix (default ON; false = the JS, required for JS-oracle checks, see [`SimOpts::js`]): re-plan a missed turn at the missed-exit event (connector entry) with the
@@ -217,7 +224,7 @@ impl SimOpts {
         steer_delay_steps: if self.steer_delay < 0.0 { -1 } else { jm::round(self.steer_delay / self.dt) as i32 } } }
     /// The JS sim's model (oracle checks, trace_check / v2_check, JS-port tests): Default with the model fixes off
     /// (replan_at_missed_event = false). Checkpoints trained on the JS CPU sim saw this model.
-    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, gradual_tow: false, fast_reaction: false, junction_priority: false, junction_priority_inputs: false, control_past_stop: false, skip_stale_departures: false, ..SimOpts::default() } }
+    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, gradual_tow: false, fast_reaction: false, junction_priority: false, junction_priority_inputs: false, control_past_stop: false, skip_stale_departures: false, depart_reroute: false, ..SimOpts::default() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +237,7 @@ impl Default for SimOpts {
             cell_size: 25.0, table_bits: 18, leader_lookahead: 250.0, merge_lookahead: 80.0, lane_end_lookahead: 450.0, control_lookahead: 250.0,
             reroute: true, reroute_sight: 2000.0, squeeze_delay: 900.0, squeeze_speed: 3.0, density_interval: 60.0, path_sight: 0.0,
             deadlock_break: 30.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
-            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, fast_reaction: true, junction_priority: true, junction_priority_inputs: true, control_past_stop: true, skip_stale_departures: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
+            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, fast_reaction: true, junction_priority: true, junction_priority_inputs: true, control_past_stop: true, skip_stale_departures: true, depart_reroute: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
     }
 }
 
@@ -273,7 +280,7 @@ pub struct Counters {
     pub repeat_contacts: u64, pub pull_overs: u64, pub towed_to_shoulder: u64, pub stranded: u64, pub towed: u64, pub refuel_planned: u64, pub refuelled: u64,
     pub refuel_plan_failed: u64, pub forced_spawns: u64, pub signal_violations: u64, pub stop_violations: u64, pub missed_exits: u64, pub reroutes: u64,
     /// skip_stale_departures: trips that departed before the start (more than STALE_DEPART s), not run
-    pub stale_departures: u64,
+    pub stale_departures: u64, pub depart_reroutes: u64,
     pub reroute_failed: u64, pub wreck_passes: u64, pub deadlock_breaks: u64, pub hauled_away: u64,
     pub by_severity: HashMap<&'static str, u64>, pub stuck_by: HashMap<&'static str, u64>,
 }
@@ -358,6 +365,8 @@ pub struct Sim {
     pub brake_every: (f64, f64),
     // perception scratch / per-step maps (JS Maps whose iteration order matters are Vecs)
     pub(crate) spawned_keys: HashSet<i64>,
+    /// depart_reroute: the route chosen at a trip's first spawn attempt, by trip key (2 commuter + leg), until it spawns
+    pub(crate) depart_alt: HashMap<usize, Option<Vec<i32>>>,
     /// first edges whose _entryLane inputs changed during this step's spawn pass
     pub(crate) spawn_dirty: HashSet<i32>,
     /// refuel plans prefetched for this spawn pass, by (from, goal)
@@ -466,7 +475,7 @@ impl Sim {
             fitness: vec![0.0; n_c], actual_arrival: vec![-1.0; n_c], late_by: vec![0.0; n_c], early_by: vec![0.0; n_c],
             trips, trip_ptr: 0, pending: Vec::new(), lot: Vec::new(), crashes: Vec::new(), active: Vec::new(), edge_crashes: HashMap::default(), edge_has_crash: vec![0; ne],
             counters: Counters::default(), accum: Accum::default(), live: Live::default(), density: Density::default(), obstacle_rng: None, brake_every: (15.0, 40.0),
-            spawned_keys: HashSet::default(), spawn_dirty: HashSet::default(), plan_prefetch: HashMap::default(), plan_horizon: f64::NEG_INFINITY, phase_a: Vec::new(), indexed: Vec::new(), pair_event: HashMap::default(), stuck_labelled: HashMap::default(), conn_cars: Default::default(), node_conn: Default::default(),
+            spawned_keys: HashSet::default(), depart_alt: HashMap::default(), spawn_dirty: HashSet::default(), plan_prefetch: HashMap::default(), plan_horizon: f64::NEG_INFINITY, phase_a: Vec::new(), indexed: Vec::new(), pair_event: HashMap::default(), stuck_labelled: HashMap::default(), conn_cars: Default::default(), node_conn: Default::default(),
             passers: Default::default(), conflict_with: HashMap::default(), off_lane: Default::default(), touch: HashSet::default(), barrier_touch: HashSet::default(), barrier_now: HashSet::default(), barrier_dbg: None, barrier_ep: HashMap::default(), barrier_ep_now: HashMap::default(), touch_ep: HashMap::default(), touch_ep_now: HashMap::default(), reverse_stash: HashMap::default(), tows: Vec::new(),
             yield_by: None, creep_until: Vec::new(), creep_ignore: Vec::new(), edge_speed: HashMap::default(), traffic_penalty: None,
             last_reroute: HashMap::default(), next_traffic: 0.0, next_reroute: 0.0, next_density: start, edge_count_scratch: vec![0; ne], fwy, fwy_lane_km,
@@ -539,6 +548,7 @@ impl Sim {
         let n_pending = batch.len();
         while self.trip_ptr < self.trips.len() && self.trips[self.trip_ptr].depart <= self.time { batch.push(self.trips[self.trip_ptr]); self.trip_ptr += 1; }
         if batch.is_empty() { return; }
+        if self.opts.depart_reroute && self.opts.reroute { self.depart_routes(&batch); }
         // entry lanes of every trip against the state at the start of the pass (parallel when enabled). A result stays
         // valid until a spawn earlier in the pass changes what _entryLane reads for that first edge: a spawn on the same
         // edge (spawnedKeys), or a recycled slot that is still listed in the lane index (its old edge, and the edges
@@ -564,6 +574,32 @@ impl Sim {
         }
         if self.profile { self.sub_ns[11] += ts.elapsed().as_nanos() as u64; }
         self.pending = keep;
+    }
+
+    /// depart_reroute: the traffic-aware route of every trip in the pass that has none yet (one router batch; a pure
+    /// function of the penalty map, so pending trips keep the route of their first attempt, like a GPU queue entry).
+    fn depart_routes(&mut self, batch: &[Trip]) {
+        let pen = match &self.traffic_penalty { Some(p) if !p.is_empty() => p.clone(), _ => return };
+        let g = self.gw(); let pop = self.popw();
+        let mut jobs: Vec<(usize, i32, i32)> = Vec::new();
+        for t in batch {
+            let k = 2 * t.commuter + t.leg as usize;
+            if self.depart_alt.contains_key(&k) { continue; }
+            let r = &pop.route_flat[pop.route_offset[k] as usize..pop.route_offset[k + 1] as usize];
+            if r.len() < 2 || !r[1..].iter().any(|e| pen.contains_key(e)) || g.e_to[r[0] as usize] == g.e_to[r[r.len() - 1] as usize] { self.depart_alt.insert(k, None); continue; }
+            jobs.push((k, g.e_to[r[0] as usize], g.e_to[r[r.len() - 1] as usize]));
+        }
+        if jobs.is_empty() { return; }
+        let pen_std: std::collections::HashMap<i32, f64> = pen.iter().map(|(&k, &v)| (k, v)).collect();
+        let queries: Vec<(i32, i32)> = jobs.iter().map(|j| (j.1, j.2)).collect();
+        let paths = self.router.route_batch(&queries, None, Some(&pen_std));
+        let cost = |pp: &[i32]| { let mut t = 0.0; for &x in pp { let xu = x as usize; t += g.e_length[xu] / g.e_speed[xu] + pen_std.get(&x).copied().unwrap_or(0.0); } t };
+        for (&(k, ..), p) in jobs.iter().zip(paths) {
+            let r = &pop.route_flat[pop.route_offset[k] as usize..pop.route_offset[k + 1] as usize];
+            let alt = p.filter(|p| !p.is_empty() && cost(p) <= cost(&r[1..]) - DEPART_REROUTE_GAIN).map(|p| { let mut nr = Vec::with_capacity(p.len() + 1); nr.push(r[0]); nr.extend_from_slice(&p); nr });
+            if alt.is_some() { self.counters.depart_reroutes += 1; }
+            self.depart_alt.insert(k, alt);
+        }
     }
 
     /// (from, goal) of a trip's refuel plan if it would check its fuel at spawn with its current commuter fuel
@@ -694,7 +730,9 @@ impl Sim {
             return true;
         }
         let pop = self.popw();
-        let route = &pop.route_flat[o0..o1];
+        let alt = self.depart_alt.get(&k).cloned().flatten();
+        let route: &[i32] = alt.as_deref().unwrap_or(&pop.route_flat[o0..o1]);
+        let pre = if alt.is_some() { i32::MIN } else { pre };
         let vt = pop.vehicle_type[c] as usize;
         let vlen = VEHICLE_PARAMS[if vt < 4 { vt } else { 0 }].length;
         // spawn_clearance: start on the first route edge that leaves spawn_clearance_m before its junction entry
@@ -720,7 +758,8 @@ impl Sim {
             for q in g.out_start[to]..g.out_start[to + 1] { self.spawn_dirty.insert(g.out_edges[q as usize]); }
         }
         self.vs.set_reaction_time(slot, traits.reaction_time, self.dt);
-        self.vs.route_off[slot] = self.routes.pop_offset(k);
+        self.vs.route_off[slot] = match &alt { Some(r) => self.routes.add(r, &mut self.vs), None => self.routes.pop_offset(k) };
+        self.depart_alt.remove(&k);
         self.vs.fuel[slot] = jm::min(f(self.vs.tank[slot]), f(self.commuter_fuel[c])) as f32;
         self.vs.update_pose(slot, &g); self.vs.save_pose(slot);
         self.counters.spawned += 1;

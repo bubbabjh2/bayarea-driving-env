@@ -583,21 +583,65 @@ impl GpuSim {
         if self.x.table.is_some() { return self.enqueue_stream(t_end); }
         let Some(pop) = self.x.pop.clone() else { return };
         let g = self.world.clone(); let g = &g.graph;
+        let mut deps: Vec<(i32, f64, u32, u32)> = Vec::new();   // (trip, depart, slot, queue entry)
         while self.x.trip_ptr < self.x.trips.len() && self.x.trip_depart[self.x.trip_ptr] as f64 <= t_end + 2.0 {
             if self.free.is_empty() || self.queue_free.is_empty() { break; }
             let k = self.x.trips[self.x.trip_ptr]; let dep = self.x.trip_depart[self.x.trip_ptr] as f64; self.x.trip_ptr += 1;
-            let id = (k >> 1) as usize;
             let slot = self.free.pop().unwrap(); let q = self.queue_free.pop().unwrap();
+            deps.push((k, dep, slot, q));
+        }
+        let alt = self.depart_routes(&pop, &deps);
+        for (i, (k, dep, slot, q)) in deps.into_iter().enumerate() {
+            let id = (k >> 1) as usize;
             let (roff, rlen) = (pop.route_offset[k as usize] as usize, (pop.route_offset[k as usize + 1] - pop.route_offset[k as usize]) as usize);
             let tr = Self::traits_of(pop.deltas.as_ref().map(|d| &d[id * 64..id * 64 + 6]));
             let ty = pop.vehicle_type[id] as usize;
-            let mut len = 0.0; for &e in &pop.route_flat[roff..roff + rlen] { len += g.length[e as usize]; }
+            let route: &[i32] = alt[i].as_deref().unwrap_or(&pop.route_flat[roff..roff + rlen]);
+            let mut len = 0.0; for &e in route { len += g.length[e as usize]; }
             let tank = Self::tank(ty);
             let fuel = if self.x.fuel_left[id] >= 0.0 { self.x.fuel_left[id] as f64 } else { pop.fuel_fill.as_ref().map_or(1.0, |f| f[id] as f64) * tank };
-            let ro = (self.x.trip_route_base + roff) as u32;
-            self.write_entry(q, slot, ty, tr, ro, rlen as u32, pop.work_start[id] as f64, len, k as u32, dep, fuel, tank, &pop.route_flat[roff..roff + rlen]);
+            let (ro, rlen) = match &alt[i] {
+                Some(r) => { let packer = self.packer.get_or_insert_with(|| Arc::new(crate::pack::RoutePacker::new(g))).clone();
+                    (self.append_route(&packer.pack_route(g, r)) as u32, r.len()) }
+                None => ((self.x.trip_route_base + roff) as u32, rlen),
+            };
+            self.write_entry(q, slot, ty, tr, ro, rlen as u32, pop.work_start[id] as f64, len, k as u32, dep, fuel, tank, route);
             self.slot_trip[slot as usize] = k; self.slot_route[2 * slot as usize] = ro; self.slot_route[2 * slot as usize + 1] = rlen as u32;
         }
+    }
+
+    /// depart_reroute (bayenv-sim Sim::depart_route): for each departure, the route from its first edge under the live
+    /// traffic penalties when that saves at least DEPART_REROUTE_GAIN s over the population route (same cost as the
+    /// stuck-car reroute: free-flow time + penalty), else None. Queries run as one parallel batch; pure function of the
+    /// penalty map, so the result does not depend on the thread count.
+    fn depart_routes(&mut self, pop: &GpuPopulation, deps: &[(i32, f64, u32, u32)]) -> Vec<Option<Vec<i32>>> {
+        let mut out = vec![None; deps.len()];
+        if !(self.opts.depart_reroute && self.opts.reroute) || self.traffic_penalty.is_empty() || deps.is_empty() { return out; }
+        let w = self.world.clone(); let g = &w.graph; let pen = &self.traffic_penalty;
+        let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
+        for (i, &(k, ..)) in deps.iter().enumerate() {
+            let r = &pop.route_flat[pop.route_offset[k as usize] as usize..pop.route_offset[k as usize + 1] as usize];
+            if r.len() < 2 || !r[1..].iter().any(|&e| pen.contains_key(&(e as u32))) { continue; }
+            let (from, goal) = (g.to[r[0] as usize] as usize, g.to[r[r.len() - 1] as usize] as usize);
+            if from != goal { jobs.push((i, from, goal)); }
+        }
+        if jobs.is_empty() { return out; }
+        if self.router.is_none() { self.router = Some(bayenv_world::nav::Router::new(g, &bayenv_world::nav::RouterOpts { weight: 1.25, ..Default::default() })); }
+        let pl: Vec<(u32, f64)> = self.penalty_order.iter().map(|e| (*e, pen[e])).collect();
+        let q = bayenv_world::nav::RouteQuery { avoid: &[], penalty: &pl };
+        let qs: Vec<(usize, usize, bayenv_world::nav::RouteQuery)> = jobs.iter().map(|&(_, f, t)| (f, t, q)).collect();
+        let paths = self.router.as_ref().unwrap().route_batch(&qs);
+        let cost = |x: &mut dyn Iterator<Item = usize>| x.fold(0.0, |t, e| t + g.length[e] / g.speed_limit[e] + pen.get(&(e as u32)).copied().unwrap_or(0.0));
+        let mut n = 0;
+        for (&(i, ..), p) in jobs.iter().zip(paths) {
+            let Some(p) = p else { continue }; if p.is_empty() { continue; }
+            let k = deps[i].0 as usize; let r = &pop.route_flat[pop.route_offset[k] as usize..pop.route_offset[k + 1] as usize];
+            if cost(&mut p.iter().map(|&e| (e & 0xFFFFF) as usize)) > cost(&mut r[1..].iter().map(|&e| e as usize)) - bayenv_sim::sim::DEPART_REROUTE_GAIN { continue; }
+            let mut nr = Vec::with_capacity(p.len() + 1); nr.push(r[0]); nr.extend(p.iter().map(|&e| e as i32));
+            out[i] = Some(nr); n += 1;
+        }
+        self.counters.depart_reroutes += n;
+        out
     }
 
     fn enqueue_stream(&mut self, t_end: f64) {
