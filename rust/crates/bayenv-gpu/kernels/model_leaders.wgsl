@@ -41,3 +41,12 @@
     let atM = select(atNode, dEnd + 30.0, MF_LANE_END_INTO && intoL && P.hasLG != 0u);
     let gg = select(dEnd - MERGE_ROOM, atM, merging) - hl - 1.0;
 //#end
+// MF_RAMP_VISIBLE (GpuOptions::ramp_merge_visible; bayenv-sim SimOpts::ramp_merge_visible, DECISIONS.md 53): a ramp car
+// the zipper lets go first (closer to the node) is my leader candidate before it passes its gore too (the JS hid it
+// until the gore, though by distance it does not yield there).
+//#orig ramp-visible
+        if (gE2 >= 0.0 && gE < 0.0 && vj.s + 0.5 * pj.length < gE2 + 0.5) { continue; }
+//#end
+//#patch ramp-visible
+        if (!MF_RAMP_VISIBLE && gE2 >= 0.0 && gE < 0.0 && vj.s + 0.5 * pj.length < gE2 + 0.5) { continue; }
+//#end

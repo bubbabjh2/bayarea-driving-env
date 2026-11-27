@@ -251,7 +251,8 @@ impl Sim {
                         if pj + 1 >= rj.len() || rj[pj + 1] != en as i32 { continue; }
                         if vs.refuel_state[ju] == 1 && vs.stop_pos[ju] == pj as i32 { continue; }
                         if (self.signed(ju) && !self.signed(i)) || self.must_stop(ju) { continue; }
-                        if g.e_gore[e2] >= 0.0 && g.e_gore[e] < 0.0 && f(vs.s[ju]) + f(vs.hl[ju]) < g.e_gore[e2] + 0.5 { continue; }
+                        // ramp_merge_visible (DECISIONS.md 53): the ramp car goes first by distance, so it stays visible before its gore
+                        if !self.opts.ramp_merge_visible && g.e_gore[e2] >= 0.0 && g.e_gore[e] < 0.0 && f(vs.s[ju]) + f(vs.hl[ju]) < g.e_gore[e2] + 0.5 { continue; }
                         let dj = g.e_length[e2] - f(vs.s[ju]);
                         if self.signed(i) && !self.signed(ju) && vs.ctl_dist[i] > -0.5 && vs.ctl_dist[i] < 40.0 {
                             if dj / jm::max(f(vs.speed[ju]), 2.0) < 5.0 { let gl = f(vs.ctl_dist[i]) - 0.5; if gl < gap { gap = gl; leader = -3; cw_set = Some(ju); } }
@@ -279,6 +280,101 @@ impl Sim {
         self.off_lane_pure(i, &mut b);
         if pw < 0 { self.scene_pure(i, &mut b); }
         b
+    }
+
+    /// SimOpts::side_lookahead (DECISIONS.md 53): the nearest car ahead in lane `l` of my edge `e` beyond the end of
+    /// `e`, for a side lane with no car ahead on `e` itself: the first car on the next route edges in that lane's
+    /// continuation (as lead_base's own-lane look-ahead), or a car on another in-edge of the node ahead that will
+    /// enter the continuation before me (lead_base's zipper candidate, a ramp car into lane 0 included before its
+    /// gore). (gap, slot), gap bumper to bumper.
+    pub(crate) fn side_ahead_next(&self, i: usize, e: usize, l: i32) -> Option<(f64, usize)> {
+        let g = self.gw();
+        let vs = &self.vs;
+        let route = &vs.routes[i];
+        let rp = vs.route_pos[i] as usize;
+        if rp + 1 >= route.len() || vs.conn[i] >= 0 || l < 0 || l >= g.e_lanes[e] { return None; }
+        let (si, hl, v) = (f(vs.s[i]), 0.5 * f(vs.length[i]), f(vs.speed[i]));
+        let look = self.opts.leader_lookahead;
+        let mut best: Option<(f64, usize)> = None;
+        let mut take = |gg: f64, j: usize| { if best.map_or(true, |(b, _)| gg < b) { best = Some((gg, j)); } };
+        let en0 = route[rp + 1] as usize;
+        // the side lane's continuation along my route
+        let mut dist = g.e_length[e] - si;
+        let mut s0 = 0.0;
+        let mut cont = true;
+        if let Some(j) = &g.j {
+            if g.e_s_stop[e] < g.e_length[e] {
+                let m = j.movement(e, l, en0 as i32);
+                if m >= 0 { let m = m as usize; dist = j.s_in(m) + j.m_len[m] - si; s0 = j.s_out(m); } else { cont = false; }
+            }
+        }
+        if cont {
+            let (mut prev, mut pl) = (e, l);
+            let mut k = 1usize;
+            while k <= 3 && rp + k < route.len() && dist < look {
+                let en = route[rp + k] as usize;
+                let nl = g.map_lane(prev, en, pl);
+                if nl < 0 || nl >= g.e_lanes[en] { break; }
+                let fr = self.blocking(self.lanes.first(en as i32, nl), nl);
+                if fr >= 0 && fr as usize != i {
+                    let fu = fr as usize;
+                    take(dist + f(vs.s[fu]) - (if k == 1 { s0 } else { 0.0 }) - hl - 0.5 * f(vs.length[fu]), fu);
+                    break;
+                }
+                dist += g.e_length[en] - if k == 1 { s0 } else { 0.0 };
+                prev = en; pl = nl;
+                k += 1;
+            }
+        }
+        // zipper candidates of the side lane's continuation at the node ahead
+        let d_node = g.e_length[e] - si;
+        if d_node < jm::max(self.opts.merge_lookahead, 7.0 * v) {
+            let side_out = g.map_lane(e, en0, l);
+            let node = g.e_to[e] as usize;
+            for q in g.in_start[node]..g.in_start[node + 1] {
+                let e2 = g.in_edges[q as usize] as usize;
+                if e2 == e { continue; }
+                for l2 in 0..g.e_lanes[e2] {
+                    let ramp_merge = (g.e_gore[e2] >= 0.0 && !(g.e_gore[e] >= 0.0) && l == 0) || (g.e_gore[e] >= 0.0 && !(g.e_gore[e2] >= 0.0) && l2 == 0);
+                    if !ramp_merge && g.map_lane(e2, en0, l2) != side_out { continue; }
+                    let j = self.lanes.last(e2 as i32, l2);
+                    if j < 0 || vs.state[j as usize] != STATE_DRIVING { continue; }
+                    let ju = j as usize;
+                    let rj = &vs.routes[ju];
+                    let pj = vs.route_pos[ju] as usize;
+                    if pj + 1 >= rj.len() || rj[pj + 1] != en0 as i32 { continue; }
+                    let dj = g.e_length[e2] - f(vs.s[ju]);
+                    if dj < d_node { take(jm::max(0.0, d_node - dj - hl - 0.5 * f(vs.length[ju])), ju); }
+                }
+            }
+        }
+        best
+    }
+
+    /// SimOpts::side_lookahead: the nearest car behind in lane `l` of my edge `e` on the route's previous edge (the
+    /// frontmost car of each of its lanes that continue into `l`, heading onto `e`), for a side lane with no car behind
+    /// on `e` itself. (gap, slot).
+    pub(crate) fn side_behind_prev(&self, i: usize, e: usize, l: i32) -> Option<(f64, usize)> {
+        let g = self.gw();
+        let vs = &self.vs;
+        let route = &vs.routes[i];
+        let rp = vs.route_pos[i] as usize;
+        if rp == 0 || vs.conn[i] >= 0 || rp >= route.len() || route[rp] != e as i32 { return None; }
+        let pe = route[rp - 1] as usize;
+        let (si, hl) = (f(vs.s[i]), 0.5 * f(vs.length[i]));
+        let mut best: Option<(f64, usize)> = None;
+        for lp in 0..g.e_lanes[pe] {
+            if g.map_lane(pe, e, lp) != l { continue; }
+            let j = self.lanes.last(pe as i32, lp);
+            if j < 0 || vs.state[j as usize] != STATE_DRIVING { continue; }
+            let ju = j as usize;
+            let rj = &vs.routes[ju];
+            let pj = vs.route_pos[ju] as usize;
+            if pj + 1 >= rj.len() || rj[pj + 1] != e as i32 { continue; }
+            let gg = jm::max(0.0, si + jm::max(0.0, g.e_length[pe] - f(vs.s[ju])) - hl - 0.5 * f(vs.length[ju]));
+            if best.map_or(true, |(b, _)| gg < b) { best = Some((gg, ju)); }
+        }
+        best
     }
 
     fn courtesy(&mut self) {

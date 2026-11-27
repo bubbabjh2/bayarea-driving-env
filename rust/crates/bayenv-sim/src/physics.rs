@@ -38,6 +38,12 @@ pub const PHYS_DT: f64 = 0.01;
 /// brake deceleration of trucks and buses with SimOpts::heavy_brakes (the JS: 6.5 m/s^2, 100-0 in 58 m; real loaded
 /// heavy vehicles need about 80 m, FMVSS 121)
 pub const HEAVY_BRAKE_DECEL: f64 = 4.7;
+/// The full-brake deceleration the dynamics apply for vehicle type `p` (m/s^2): HEAVY_BRAKE_DECEL for trucks / buses
+/// (over 5 t) with SimOpts::heavy_brakes, else `p.brake_decel`. A controller that maps a target deceleration to a brake
+/// pedal (the heuristic teacher's pedalsFor: brake = -accel / brake_decel) must use this, not VEHICLE_PARAMS directly:
+/// with heavy_brakes on, the table's 6.5 m/s^2 makes such a controller brake a truck / bus 28 % short (DECISIONS.md 53).
+#[inline]
+pub fn brake_decel(p: &VehicleParams, heavy_brakes: bool) -> f64 { if heavy_brakes && p.m > 5000.0 { HEAVY_BRAKE_DECEL } else { p.brake_decel } }
 /// Model fixes inside step_dynamics (all false = the JS)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fixes { pub hold: bool, pub heavy_brakes: bool, pub reverse: bool, pub static_hold: bool, pub idle_creep: bool, pub rollback: bool }
@@ -127,7 +133,7 @@ impl<'a> Dyn<'a> {
     let (hold, rev) = (fx.hold, fx.reverse);
     let (shold, creep, rollb) = (fx.static_hold, fx.idle_creep, fx.rollback);
     // heavy-vehicle brake calibration (SimOpts::heavy_brakes): trucks / buses 100-0 km/h in about 80 m (FMVSS 121)
-    let bd = if fx.heavy_brakes && p.m > 5000.0 { HEAVY_BRAKE_DECEL } else { p.brake_decel };
+    let bd = brake_decel(p, fx.heavy_brakes);
     let n = jm::max(1.0, jm::ceil(dt / PHYS_DT - 1e-9));
     let h = dt / n;
     let n = n as i64;

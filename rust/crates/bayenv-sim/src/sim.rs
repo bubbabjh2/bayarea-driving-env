@@ -177,6 +177,10 @@ pub struct SimOpts {
     /// check past the box then met it at that depth: a "phantom wall" strike with delta-v near the full speed, at the
     /// kerb line, after a 1-2 s excursion off the road (DECISIONS.md 39).
     pub box_barrier: bool,
+    /// Model fix (default ON; false = the JS): a pair with a CRASHED car skips the _adjacentOrFreewayFree filter (the
+    /// layer gap still applies). A wreck pushed across a narrow freeway median lies on the opposite carriageway, whose
+    /// edge shares no node with its own and is not in data/crossings.json: the JS let oncoming traffic drive through it.
+    pub wreck_cross_contacts: bool,
     /// Model fix (default ON; false = the JS): at a strict hop (freeway diverge) from a lane that continues onto no
     /// out-edge (a lane dropped at the node, e.g. 6 lanes -> 4 + a 1-lane ramp), the car takes the strict out-edge its
     /// lane overshoots least (a missed exit if that is not the planned edge). The JS kept the planned edge with the
@@ -219,6 +223,19 @@ pub struct SimOpts {
     /// ahead / behind sit on a sector boundary; f32 vs f64 noise filed them differently on the GPU; bayenv-gpu
     /// GpuOptions::sector_snap, DECISIONS.md 50). Default on; js() off.
     pub v3_sector_snap: bool,
+    /// Model fix (default ON; false = the JS; DECISIONS.md 53): the side-lane neighbours of the observation (obs v1 / v2
+    /// `neighbors`, the lane-change gap inputs) look past the end of the own edge: when the side lane has no car ahead
+    /// (behind) on the own edge, the nearest car in that lane on the next route edges (on the route's previous edge)
+    /// counts, as the own-lane leader already does, and a car on another in-edge of the merge node ahead that enters the
+    /// side lane's continuation before me (zipper candidate) does too. The JS looked only at the own edge, so a car
+    /// 10 m past a short city edge's end, or a ramp car about to merge into the side lane, was invisible to the
+    /// lane-change gap check.
+    pub side_lookahead: bool,
+    /// Model fix (default ON; false = the JS; DECISIONS.md 53): a ramp car that the zipper rule lets go first (it is
+    /// closer to the merge node) is a leader candidate for the mainline car before it passes its gore too. The JS hid it
+    /// until the gore ("not in the mainline lane yet: the ramp yields"), but by distance it does not yield, so it
+    /// appeared 1 - 2 m in front of a mainline car closing at 10 m/s.
+    pub ramp_merge_visible: bool,
     /// Model fix (default ON; false = the JS GPU's input version 3): obs v3 own-ahead slot (inputs 8 / 9) gets the
     /// junction-conflict obstacle as obs v2 has it (adjust.js junctionObs; DECISIONS.md 45 / 46). CPU mirror of
     /// GpuOptions::junction_obstacle for ObsMode::V3.
@@ -261,7 +278,7 @@ impl SimOpts {
         steer_delay_steps: if self.steer_delay < 0.0 { -1 } else { jm::round(self.steer_delay / self.dt) as i32 } } }
     /// The JS sim's model (oracle checks, trace_check / v2_check, JS-port tests): Default with the model fixes off
     /// (replan_at_missed_event = false). Checkpoints trained on the JS CPU sim saw this model.
-    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, gradual_tow: false, fast_reaction: false, junction_priority: false, junction_priority_inputs: false, deadlock_inputs: false, control_past_stop: false, skip_stale_departures: false, depart_reroute: false, detour_eps: 0.0, diverge_giveup: false, ..SimOpts::default() } }
+    pub fn js() -> SimOpts { SimOpts { replan_at_missed_event: false, lane_index_snapshot: false, wreck_real_mass: false, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, wreck_end_stop: false, contact_episodes: false, connector_barrier: false, box_barrier: false, wreck_cross_contacts: false, lane_drop_hop: false, brake_hold: false, static_hold: false, mountable_kerbs: false, idle_creep: false, hill_rollback: false, v3_guide_in_box: false, v3_junction_obstacle: false, v3_sector_snap: false, side_lookahead: false, ramp_merge_visible: false, steer_delay: -1.0, heavy_brakes: false, barrier_soft_push: false, impact_reverse: false, wreck_lane_core: false, wreck_side_pass: false, scene_lane_end: false, single_lane_squeeze: false, deadlock_policy: false, deadlock_break: 0.0, gradual_tow: false, fast_reaction: false, junction_priority: false, junction_priority_inputs: false, deadlock_inputs: false, control_past_stop: false, skip_stale_departures: false, depart_reroute: false, detour_eps: 0.0, diverge_giveup: false, ..SimOpts::default() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,7 +291,7 @@ impl Default for SimOpts {
             cell_size: 25.0, table_bits: 18, leader_lookahead: 250.0, merge_lookahead: 80.0, lane_end_lookahead: 450.0, control_lookahead: 250.0,
             reroute: true, reroute_sight: 2000.0, squeeze_delay: 900.0, squeeze_speed: 3.0, density_interval: 60.0, path_sight: 0.0,
             deadlock_break: 30.0, spawn_lane_route: 0.0, junction_sight: 0.0, position_mode: true, traffic_mode: TrafficMode::Full, fuel: true,
-            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, fast_reaction: true, junction_priority: true, junction_priority_inputs: true, deadlock_inputs: true, control_past_stop: true, skip_stale_departures: true, depart_reroute: true, detour_eps: DETOUR_EPS, diverge_giveup: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
+            seed: 1.0, wrecks: 0, default_action: Action { steer: Some(0.0), steer_rate: None, gas: 0.0, brake: 0.3 }, fuel_cfg: Default::default(), slot_pool: 0, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, full_squeeze_delay: 120.0, deadlock_policy: true, gradual_tow: true, fast_reaction: true, junction_priority: true, junction_priority_inputs: true, deadlock_inputs: true, control_past_stop: true, skip_stale_departures: true, depart_reroute: true, detour_eps: DETOUR_EPS, diverge_giveup: true, parallel: false, replan_at_missed_event: true, batch_dynamics: true, lane_index_snapshot: true, wreck_real_mass: true, curvature_dynamics: false, smooth_geometry: false, junction_radii: false, spawn_clearance: false, spawn_clearance_m: 18.0, wreck_end_stop: true, contact_episodes: true, connector_barrier: true, box_barrier: true, wreck_cross_contacts: true, lane_drop_hop: true, brake_hold: false, static_hold: true, mountable_kerbs: true, idle_creep: true, hill_rollback: true, v3_guide_in_box: true, v3_junction_obstacle: true, v3_sector_snap: true, side_lookahead: true, ramp_merge_visible: true, steer_delay: STEER_DELAY, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, barrier_breach: false, breach_is_kj: crate::breach::MASH_TL3_IS_KJ }
     }
 }
 

@@ -171,3 +171,96 @@ fn laneEndAhead(i: u32, v0: Veh, pi: VPar, lane: i32) -> f32 {
 //#patch guide-stop-lane-end
     if (v.refuelState == 1u && v.stopPos == i32(v.routePos + k) && (!MF_GUIDE_STOP || (v.flags & 16384u) != 0u)) { break; }
 //#end
+// MF_SIDE_LOOK (GpuOptions::side_lookahead; bayenv-sim SimOpts::side_lookahead, DECISIONS.md 53): the side-lane
+// neighbours (inputs OFF_NB + 4..11) look past my edge: a side lane with no car ahead on my edge takes the first car of
+// its continuation on the next route edges (as the own-lane leader look-ahead) or a car on another in-edge of the node
+// ahead that enters the continuation before me (the zipper candidate; a ramp car into lane 0 also before its gore); a
+// side lane with no car behind on my edge takes the frontmost car of the route's previous edge heading into it. The JS
+// looked at my edge only (Sim::side_ahead_next / side_behind_prev).
+//#orig side-look-fns
+fn otherSpeed(j: u32) -> f32 { return select(0.0, veh[j].speed, veh[j].state == DRIVING); }
+//#end
+//#patch side-look-fns
+fn otherSpeed(j: u32) -> f32 { return select(0.0, veh[j].speed, veh[j].state == DRIVING); }
+fn sideAheadNext(i: u32, v: Veh, pi: VPar, l: u32) -> vec2f {
+  var best = 1e30; var bj = -1;
+  let e = v.edge; let rp = v.routePos;
+  if (rp + 1u >= pi.routeLen || vConn(v) >= 0 || l >= eLanes(e)) { return vec2f(best, -1.0); }
+  let si = v.s; let hl = 0.5 * pi.length;
+  let en0 = routeEdge(pi, rp + 1u);
+  var dist = eLength(e) - si; var s0 = 0.0; var cont = true;
+  if (P.hasJ != 0u && eSStop(e) < eLength(e)) {
+    let m = jMovement(e, l, en0);
+    if (m >= 0) { dist = movSIn(u32(m)) + movLen(u32(m)) - si; s0 = movSOut(u32(m)); } else { cont = false; }
+  }
+  if (cont) {
+    var prev = e; var pl = i32(l);
+    for (var k = 1u; k <= 3u; k = k + 1u) {
+      if (rp + k >= pi.routeLen || dist >= P.leaderLookahead) { break; }
+      let en = routeEdge(pi, rp + k);
+      let nl = mapLane(prev, en, pl);
+      if (nl < 0 || nl >= i32(eLanes(en))) { break; }
+      let f = blocking(laneFirst(en, u32(nl)), u32(nl));
+      if (f >= 0 && u32(f) != i) {
+        let gg = dist + veh[u32(f)].s - select(0.0, s0, k == 1u) - hl - 0.5 * par[u32(f)].length;
+        if (gg < best) { best = gg; bj = f; }
+        break;
+      }
+      dist = dist + eLength(en) - select(0.0, s0, k == 1u); prev = en; pl = nl;
+    }
+  }
+  let dNode = eLength(e) - si;
+  if (dNode < max(P.mergeLookahead, 7.0 * v.speed)) {
+    let sideOut = mapLane(e, en0, i32(l));
+    let node = eTo(e);
+    let gE = eGore(e);
+    for (var q = inStart(node); q < inStart(node + 1u); q = q + 1u) {
+      let e2 = inEdge(q);
+      if (e2 == e) { continue; }
+      let gE2 = eGore(e2);
+      for (var l2 = 0u; l2 < eLanes(e2); l2 = l2 + 1u) {
+        let rampMerge = (gE2 >= 0.0 && !(gE >= 0.0) && l == 0u) || (gE >= 0.0 && !(gE2 >= 0.0) && l2 == 0u);
+        if (!rampMerge && mapLane(e2, en0, i32(l2)) != sideOut) { continue; }
+        let jj = laneLast(e2, l2);
+        if (jj < 0) { continue; }
+        let j = u32(jj); let vj = veh[j];
+        if (vj.state != DRIVING) { continue; }
+        let pj = par[j];
+        if (vj.routePos + 1u >= pj.routeLen || routeEdge(pj, vj.routePos + 1u) != en0) { continue; }
+        let dj = eLength(e2) - vj.s;
+        if (dj < dNode) { let gg = max(0.0, dNode - dj - hl - 0.5 * pj.length); if (gg < best) { best = gg; bj = jj; } }
+      }
+    }
+  }
+  return vec2f(best, f32(bj));
+}
+fn sideBehindPrev(v: Veh, pi: VPar, l: u32) -> vec2f {
+  var best = 1e30; var bj = -1;
+  let rp = v.routePos; let e = v.edge;
+  if (rp == 0u || vConn(v) >= 0 || rp >= pi.routeLen || routeEdge(pi, rp) != e) { return vec2f(best, -1.0); }
+  let pe = routeEdge(pi, rp - 1u);
+  let hl = 0.5 * pi.length;
+  for (var lp = 0u; lp < eLanes(pe); lp = lp + 1u) {
+    if (mapLane(pe, e, i32(lp)) != i32(l)) { continue; }
+    let jj = laneLast(pe, lp);
+    if (jj < 0) { continue; }
+    let j = u32(jj); let vj = veh[j];
+    if (vj.state != DRIVING) { continue; }
+    let pj = par[j];
+    if (vj.routePos + 1u >= pj.routeLen || routeEdge(pj, vj.routePos + 1u) != e) { continue; }
+    let gg = max(0.0, v.s + max(0.0, eLength(pe) - vj.s) - hl - 0.5 * pj.length);
+    if (gg < best) { best = gg; bj = jj; }
+  }
+  return vec2f(best, f32(bj));
+}
+//#end
+//#orig side-look-use
+      if (nb.y >= 0) { let j = u32(nb.y); gb = max(0.0, v.s - veh[j].s - half - 0.5 * par[j].length); rb = otherSpeed(j) - sp; }
+//#end
+//#patch side-look-use
+      if (nb.y >= 0) { let j = u32(nb.y); gb = max(0.0, v.s - veh[j].s - half - 0.5 * par[j].length); rb = otherSpeed(j) - sp; }
+      if (MF_SIDE_LOOK) {
+        if (nb.x < 0) { let r = sideAheadNext(i, v, pi, u32(lc)); if (r.y >= 0.0) { ga = r.x; ra = otherSpeed(u32(r.y)) - sp; } }
+        if (nb.y < 0) { let r = sideBehindPrev(v, pi, u32(lc)); if (r.y >= 0.0) { gb = r.x; rb = veh[u32(r.y)].speed - sp; } }
+      }
+//#end

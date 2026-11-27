@@ -307,6 +307,11 @@ pub fn fill_neighbors(sim: &Sim, i: usize, e: usize, out: &mut [f32; 12]) {
         let (p0, p1) = lanes.neighbors_at(vs, e as i32, l, s, i as i32);
         if p0 >= 0 { let p = p0 as usize; out[o] = jm::max(0.0, f(vs.s[p]) - s - half - 0.5 * f(vs.length[p])) as f32; out[o + 1] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; }
         if p1 >= 0 { let p = p1 as usize; out[o + 2] = jm::max(0.0, s - f(vs.s[p]) - half - 0.5 * f(vs.length[p])) as f32; out[o + 3] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; }
+        // side_lookahead (DECISIONS.md 53): past the own edge's end (ahead) / start (behind)
+        if sim.opts.side_lookahead {
+            if p0 < 0 { if let Some((gg, p)) = sim.side_ahead_next(i, e, l) { out[o] = gg as f32; out[o + 1] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; } }
+            if p1 < 0 { if let Some((gg, p)) = sim.side_behind_prev(i, e, l) { out[o + 2] = gg as f32; out[o + 3] = (f(vs.speed[p]) - v) as f32; } }
+        }
     };
     side(lane + 1, 4);
     side(lane - 1, 8);
