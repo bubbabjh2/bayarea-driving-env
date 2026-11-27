@@ -64,7 +64,10 @@ fn chainYield(i: u32, v: Veh, pi: VPar) {
   if (!yieldJ(i, vv, pi, u32(m2))) { return; }
   let g = max(0.0, rem + win - 2.0);
   let o = 4u * i;
-  if (jobst[o + 1u] != simStep() || g < bitcast<f32>(jobst[o])) { jobst[o] = bitcast<u32>(g); jobst[o + 1u] = simStep(); }
+  if (jobst[o + 1u] != simStep() || g < bitcast<f32>(jobst[o])) { jobst[o] = bitcast<u32>(g); jobst[o + 1u] = simStep();
+    // MF_CHAIN_PARTNER (prototype, capacity-2026-11-27): name the car I give way to (jobst word 2 = car + 1, only when
+    // stopped, as junction_priority does) so the deadlock breaker's wait chain can see this obstacle
+    if (MF_CHAIN_PARTNER) { var pw = 0u; if (ybJ >= 0 && u32(ybJ) < P.cap && veh[u32(ybJ)].state == DRIVING && veh[u32(ybJ)].speed < 0.5) { pw = u32(ybJ) + 1u; } jobst[o + 2u] = pw; } }
 }
 fn boxBusyJ(i: u32, mu: u32) -> bool {
 //#end
