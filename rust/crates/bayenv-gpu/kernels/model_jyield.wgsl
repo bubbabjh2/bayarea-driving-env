@@ -62,6 +62,8 @@ fn chainYield(i: u32, v: Veh, pi: VPar) {
   let rem = max(0.0, movSIn(mu) + movLen(mu) - v.s);
   var vv = v; vv.edge = n1; vv.s = movSOut(mu) - rem; vv.leader = -1; vv.routePos = v.routePos + 1u;
   if (!yieldJ(i, vv, pi, u32(m2))) { return; }
+  // MF_CHAIN_PARTNER: a car the deadlock breaker sends first does not wait for the partner it creeps past (as jyield)
+  if (MF_CHAIN_PARTNER && P.dlBreak != 0u && bitcast<f32>(ctl[i * CW + 33u]) > simTime() && ybJ == bitcast<i32>(ctl[i * CW + 34u])) { return; }
   let g = max(0.0, rem + win - 2.0);
   let o = 4u * i;
   if (jobst[o + 1u] != simStep() || g < bitcast<f32>(jobst[o])) { jobst[o] = bitcast<u32>(g); jobst[o + 1u] = simStep();
