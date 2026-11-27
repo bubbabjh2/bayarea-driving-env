@@ -74,6 +74,7 @@ pub const HOST_SOURCES: &[(&str, &str)] = &[
     ("wreck_flow_tow", include_str!("../kernels/wreck_flow_tow.wgsl")),
     ("junction_priority", include_str!("../kernels/junction_priority.wgsl")),
     ("junction_priority_dl", include_str!("../kernels/junction_priority_dl.wgsl")),
+    ("knot_breaker", include_str!("../kernels/knot_breaker.wgsl")),
     ("control_inside", include_str!("../kernels/control_inside.wgsl")),
 ];
 
@@ -297,7 +298,14 @@ pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String {
         "integrate" if m.gradual_tow => mf_consts(&[("GRADUAL_TOW", true)]) + &patch_text(&out, "wreck_flow_tow"),
         // junction_priority acts on the junction obstacle (junction_obstacle's injection) and the breaker's wait chain
         "jyield" if m.junction_priority && m.junction_obstacle => mf_consts(&[("JUNC_PRIO", true), ("JUNC_PRIO_IN", m.junction_priority_inputs), ("DL_IN", m.deadlock_inputs)]) + &patch_text(&out, "junction_priority"),
-        "junction" if m.junction_priority && m.junction_obstacle && m.deadlock_policy => mf_consts(&[("JUNC_PRIO_DL", true)]) + &patch_text(&out, "junction_priority_dl"),
+        "junction" if m.junction_priority && m.junction_obstacle && m.deadlock_policy => {
+            let s = mf_consts(&[("JUNC_PRIO_DL", true)]) + &patch_text(&out, "junction_priority_dl");
+            // prototype (capacity-2026-11-27): BAYENV_KNOT = any of "wait,rot,gap" (unset = unchanged)
+            match std::env::var("BAYENV_KNOT") {
+                Ok(k) => mf_consts(&[("KNOT_WAIT", k.contains("wait")), ("KNOT_ROT", k.contains("rot")), ("KNOT_GAP", k.contains("gap"))]) + &patch_text(&s, "knot_breaker"),
+                Err(_) => s,
+            }
+        }
         _ => out,
     }
 }

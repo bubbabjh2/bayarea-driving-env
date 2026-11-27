@@ -1403,7 +1403,7 @@ impl GpuSim {
         let other_edge = all.iter().any(|q| self.wrecks.get(q).map_or(false, |w| w.edge != first.edge));
         let rec = Scene { id: self.crashes.len(), time: self.time, cause, severity, vehicles: fresh.to_vec(), lanes_blocked: blocked, lane_mask: mask, edge: first.edge, s: s_max,
             x: p[0], y: p[1], z: p[2], block_end: self.time + block_dur, clear_end: self.time + clear_dur,
-            squeeze_at: self.time + jsmath::min(block_dur, if self.opts.single_lane_squeeze && blocked >= lanes { bayenv_sim::contacts::full_squeeze_delay(self.opts.full_squeeze_delay, first.edge as i32, self.time) }
+            squeeze_at: self.time + jsmath::min(block_dur, if self.opts.single_lane_squeeze && (blocked >= lanes || (mouth_haul() && (first.s > self.world.graph.length[e] as f64 - 15.0 || first.s < 15.0))) { bayenv_sim::contacts::full_squeeze_delay(self.opts.full_squeeze_delay, first.edge as i32, self.time) }
                 else { (if blocked >= lanes || other_edge { 1.0 } else { 2.0 }) * self.opts.squeeze_delay }),
             squeeze: false, response: 0, is_crash, block: -1, stranded: !is_crash, gone: Vec::new(), delta_v_kmh: [0.0; 2] };
         let id = rec.id; self.crashes.push(rec); self.active.push(id);
@@ -1496,7 +1496,12 @@ impl GpuSim {
             // gradual_tow (bayenv-sim contacts.rs move_off_one / advance_tows): the kernel slides it (kernels/wreck_flow_tow.wgsl)
             if self.opts.gradual_tow && self.world.graph.length[e] >= 30.0 {
                 if self.tows.contains_key(&s) { continue; }
-                let kerb = sh < t.width + 0.4;
+                // prototype (capacity-2026-11-27, BAYENV_MOUTH_HAUL=1, unset = unchanged): a wreck within 15 m of either end
+                // of its edge (a junction mouth / the box) is hauled away like a kerb tow (TOW_HAUL after the start)
+                // instead of parking on the shoulder there, where it stays in the turning paths until the scene clears
+                let len = self.world.graph.length[e] as f64;
+                let mouth = mouth_haul() && (w.s > len - 15.0 || w.s < 15.0);
+                let kerb = sh < t.width + 0.4 || mouth;
                 self.tows.insert(s, (id, self.time, kerb));
                 self.op(op::SET_FLAGS, s, flag::SHOULDER | flag::TOW | if kerb { flag::TOW_KERB } else { 0 }, 0);
                 if !kerb { self.counters.towed_to_shoulder += 1; }
@@ -1860,3 +1865,6 @@ pub fn canonical_event_order(evs: &mut [u32]) {
     }
     for (k, e) in v.iter().enumerate() { evs[4 * k..4 * k + 4].copy_from_slice(e); }
 }
+
+/// BAYENV_MOUTH_HAUL (prototype, capacity-2026-11-27): see move_off_lanes. Read once.
+fn mouth_haul() -> bool { static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *F.get_or_init(|| std::env::var("BAYENV_MOUTH_HAUL").is_ok()) }
