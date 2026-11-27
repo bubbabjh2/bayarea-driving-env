@@ -306,7 +306,7 @@ pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String {
             let s = mf_consts(&[("JUNC_PRIO_DL", true)]) + &patch_text(&out, "junction_priority_dl");
             // prototype (capacity-2026-11-27): BAYENV_KNOT = any of "wait,rot,gap" (unset = unchanged)
             match std::env::var("BAYENV_KNOT") {
-                Ok(k) => mf_consts(&[("KNOT_WAIT", k.contains("wait")), ("KNOT_ROT", k.contains("rot")), ("KNOT_GAP", k.contains("gap"))]) + &patch_text(&s, "knot_breaker"),
+                Ok(k) => mf_consts(&[("KNOT_WAIT", k.contains("wait")), ("KNOT_ROT", k.contains("rot")), ("KNOT_GAP", k.contains("gap")), ("KNOT_LONG", k.contains("long"))]) + &patch_text(&s, "knot_breaker"),
                 Err(_) => s,
             }
         }

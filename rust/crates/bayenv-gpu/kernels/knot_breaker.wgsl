@@ -6,6 +6,7 @@
 //   MF_KNOT_ROT: the car of a closed wait loop that goes first rotates every 20 s (hash of slot and epoch) instead of
 //     always the lowest slot, so a loop whose lowest slot cannot move gets another member tried.
 //   MF_KNOT_GAP: a creeping policy car whose blocker is a body overlapping it (gap < 0) sees it 8 m ahead.
+//   MF_KNOT_LONG: the wait chain is followed up to 32 hops instead of 10 (kh at 10:30: one 11-car ring, 68 cars behind it).
 //#orig waits-head
 fn waitsJ(k: u32) -> i32 {
   let L = veh[k].leader; if (L >= 0) { return L; }
@@ -37,4 +38,12 @@ if (vi.leader >= 0) { return min(vi.gap, 3.0); } return 8.0; }
 //#end
 //#patch creepgap
 if (vi.leader >= 0) { if (MF_KNOT_GAP && vi.gap < 0.0) { return 8.0; } return min(vi.gap, 3.0); } return 8.0; }
+//#end
+//#orig hops
+  var seen: array<u32, 10>; var ns = 0u; var k = i; var lo = i; var ok = false;
+  for (var n = 0u; n < 10u; n = n + 1u) {
+//#end
+//#patch hops
+  var seen: array<u32, 32>; var ns = 0u; var k = i; var lo = i; var ok = false;
+  for (var n = 0u; n < select(10u, 32u, MF_KNOT_LONG); n = n + 1u) {
 //#end

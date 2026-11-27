@@ -452,6 +452,9 @@ pub struct GpuSim {
     /// spawn_clearance: movements by in-edge (CSR, ascending m), built on first use
     spawn_by_in: Option<(Vec<u32>, Vec<u32>)>,
     reroute_queue: std::collections::VecDeque<Reroute>,
+    /// diagnostics (capacity-2026-11-27, read-only bookkeeping): per slot, missed-exit events (via an edge, i.e. diverge
+    /// giveup / missed turn), reroutes applied for them, failed (no path), and the sim time of the last event
+    pub missed_diag: HashMap<u32, [f64; 4]>,
     last_reroute: HashMap<u32, (f64, i32)>,
     lot: u32,
     new_pose: bool,
@@ -630,7 +633,7 @@ impl GpuSim {
             route_words: 0, route_cap: 0, route_mirror: Vec::new(), edge_head: vec![0; blob.e], block_free: (0..opts.max_blocks as u32).rev().collect(), block_next: vec![0; opts.max_blocks],
             free: (0..cap as u32).rev().collect(), slot_trip: vec![-1; cap], slot_route: vec![0; cap * 2], slot_station: vec![-1; cap],
             queue_free: (0..opts.spawn_queue as u32).rev().collect(), queue_high: 0, ops_pending: Vec::new(), wrecks: HashMap::new(), in_crash: HashSet::new(), tows: HashMap::new(), crash_x: HashMap::new(),
-            refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
+            refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), missed_diag: HashMap::new(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
             counters: Counters::default(), gpu_stats: [0; 64], events: Vec::new(), closed_key: None, closed_n: 0, closed_edges: Vec::new(),
             edge_speed_ema: HashMap::new(), edge_speed_order: Vec::new(), traffic_penalty: HashMap::new(), penalty_order: Vec::new(), pending_penalty: None, next_traffic: -1e9,
             router: None, packer: None, out_staging: None, half: None, rec: Default::default(), rec_mark: 0, missed_pending: Vec::new(), pending: None, staging, io_host: vec![0; io_words], profiler: None, js_stages: false, fast_search_ok: false, v4_tb_n, v4_tb_off, x: Default::default(), blob, gpu, opts,
@@ -1246,6 +1249,7 @@ impl GpuSim {
                 ev::MISSED => {
                     let via = (a >> 31) == 1; let took = a & 0x7fff_ffff;
                     self.counters.missed_exits += 1; self.event("missedExit", slot as i64, took as f64, via as u8 as f64);
+                    if via { let d = self.missed_diag.entry(slot).or_insert([0.0; 4]); d[0] += 1.0; d[3] = self.time; }
                     self.reroute_queue.push_back(Reroute { slot, edge: took, trip: self.slot_trip[slot as usize], missed: true, slow: false, rp: 0, prefix: if via { b as i64 } else { -1 }, t: self.time });
                 }
                 ev::REROUTE => self.reroute_queue.push_back(Reroute { slot, edge: a, trip: self.slot_trip[slot as usize], missed: false, slow: (b >> 31) == 1, rp: b & 0x7fff_ffff, prefix: -1, t: self.time }),
@@ -1605,6 +1609,8 @@ impl GpuSim {
         self.gpu.write("ctl", bytemuck::cast_slice(&bits), ((self.cap * L::CTL_WORDS + self.j_m() + e_n) * 4) as u64);
     }
 
+    /// the host's copy of slot's route words (diagnostics)
+    pub fn route_words(&self, slot: u32) -> &[u32] { self.route_of(slot) }
     fn route_of(&self, slot: u32) -> &[u32] {
         let (off, len) = (self.slot_route[2 * slot as usize] as usize, self.slot_route[2 * slot as usize + 1] as usize);
         if off + len <= self.route_mirror.len() { &self.route_mirror[off..off + len] } else { &[] }
@@ -1686,6 +1692,7 @@ impl GpuSim {
             let cur = self.route_of(r.slot); let rest: &[u32] = if (r.rp as usize + 1) <= cur.len() { &cur[r.rp as usize + 1..] } else { &[] };
             if cost(p) > cost(rest) - 60.0 { return; }
         } }
+        if r.missed && r.prefix >= 0 { let d = self.missed_diag.entry(r.slot).or_insert([0.0; 4]); if path.is_some() { d[1] += 1.0 } else { d[2] += 1.0 } }
         let Some(path) = path else { self.counters.reroute_failed += 1; return };
         if (path.is_empty() && !r.missed) || path.iter().any(|x| closed.contains(x)) { self.counters.reroute_failed += 1; return; }
         let g = &self.world.graph; let pre = if r.prefix >= 0 { 1 } else { 0 };
