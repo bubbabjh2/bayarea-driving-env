@@ -1611,3 +1611,62 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   at 10k, ~8 % of rows get the coarse hint and ~2 % the lane set). Lane block max |CPU - GPU| = 2e-6.
 - **On camera:** "We gave the AI what your phone gives you: 'keep right, use the two right lanes', a kilometre
   before the exit, and not a moment earlier."
+## 65. (was 53 on branch crash-forensics, 7548dda; cherry-picked onto fast-reaction-v4 2026-11-27) Crash forensics: side-lane neighbours past the edge end, ramp cars visible before their gore (`side_lookahead`, `ramp_merge_visible`, default on); `physics::brake_decel`
+
+- **Date:** 2026-11-22
+- **Question:** the training side's base heuristic teacher has ~600 crashed vehicles in 25 sim-min at 30k commuters
+  (07:00, dt 0.05): is that the environment? Three teacher redesigns only moved the crashes around.
+- **Method:** every car on the base teacher, a rolling 5 s per-step history per car (pose, edge / connector / lane,
+  speed, accel, commanded and applied pedals and steering, the teacher's inputs: leader id / gap / speed, side
+  neighbours, junction control / yield, lane end, guidance), dumped for both cars of every car-car contact. Seed 3,
+  07:00-07:25: 1271 crash events (988 car-car), 604 crashed vehicles, 422 scenes. The 988 car-car events are 576
+  pair incidents (contact-episode re-reports and chain pushes through queues stopped at 0 m gap). 30 incidents
+  sampled after t + 120 s (10 junction box, 10 off-connector non-rear-end, 10 queue rear-ends) and reconstructed.
+- **Breakdown (30):** reaction delay 10 (queue creep with the 1.0-1.5 s pedal delay, braking behind a braking
+  leader, stop-line overruns), junction-box geometry / perception 9 (adjacent boxes on short edges, converging
+  connectors from adjacent lanes, a stopped in-box body seen at 3 m: the known class, fixed elsewhere), converging
+  in-edges drawn overlapping before an added-lane merge 2, heavy-vehicle brake mismatch 2, side neighbours on the own
+  edge only 1, ramp car hidden until its gore 1, driver (the teacher brakes at most at its trait max_decel, ~4-6
+  m/s^2, and late at freeway speed) 5.
+- **side_lookahead:** obs v1 / v2 `neighbors` (and the teacher's lane-change gap check that reads them) looked for
+  side-lane cars on the own edge only (JS fillNeighbors). On short city edges a stopped car 10 m past the edge end in
+  the target lane was invisible (a 20 m/s lane change into it, 29 km/h); a car forced out of an ending lane merged in
+  front of a 27 m/s car still on the previous edge. Now a side lane with no car ahead on the own edge takes the first
+  car of its continuation on the next route edges (as the own-lane leader look-ahead: junction movement, mapLane, up
+  to 3 edges / leader_lookahead) or a zipper candidate of the node ahead entering the continuation before me (a ramp
+  car into lane 0 included); with no car behind, the frontmost car of the route's previous edge heading into the lane.
+  CPU: leaders.rs `side_ahead_next` / `side_behind_prev`, obs.rs `fill_neighbors`; GPU: kernels/model_sense.wgsl
+  MF_SIDE_LOOK (obs v2). obs v3 (body sectors) is unchanged.
+- **ramp_merge_visible:** the zipper gives the car closer to the merge node priority, but a ramp car was hidden from
+  the mainline until it passed its gore ("the ramp yields"). By distance it does not yield there, so it appeared as
+  leader 1-3 m ahead of a mainline car closing at 10 m/s (freeway sideswipes at the 7659 / 48948 merge). The ramp car
+  that goes first is now a leader candidate before its gore too. CPU: leaders.rs lead_base; GPU:
+  kernels/model_leaders.wgsl MF_RAMP_VISIBLE.
+- **physics::brake_decel(p, heavy_brakes):** with `heavy_brakes` the dynamics brake trucks / buses at 4.7 m/s^2,
+  VEHICLE_PARAMS keeps the JS 6.5, and a controller mapping a target deceleration to the pedal (the teacher's
+  pedalsFor) brakes them 28 % short. The helper returns what the dynamics apply; integrate uses it.
+- **Not changed (numbers for the coordinator):** the reaction delay. Same seed with every car's pedal delay clamped
+  to 0.75 s (steering unchanged; the teacher's trait reaction time unchanged): car-car rear-end events 292 -> 123
+  (-58 %), signal violations 4601 -> 1848, stop violations 1184 -> 328, crashed vehicles 604 -> 499 (-17 %), crash
+  events 1271 -> 1124. Seed 4 (with side_lookahead): rear-ends 305 -> 92 (-70 %), crashed vehicles 704 -> 473
+  (-33 %), signal violations 4725 -> 1823. A kinematic counterfactual on the recorded rear-ends (the striker's own
+  final brake command, applied 0.75 s after it was issued) avoids 107 of 196 rear-end incidents. A human's brake
+  reaction to an expected event is ~0.7-1.2 s and following is anticipatory; the population's 0.6-1.8 s applies to
+  every pedal change, also to a planned stop behind a car standing still. Whether to shorten it (or separate
+  anticipated from surprise braking) is a modelling decision for the coordinator.
+  Also not changed: contact-episode re-reports (entry 25; a bus pushing a wreck it hit logged 6 events, Δv summing to
+  57 km/h) and the converging-in-edge geometry (2 incidents in 25 min).
+- **Effect (seed 3, 25 min):** side_lookahead alone: crash events 1271 -> 1251, crashed vehicles 604 -> 590, car-car
+  rear-ends 292 -> 265: correct inputs, small in aggregate (seed 3 vs seed 4 base differ by 15 %). The bulk of the
+  crashes is the reaction delay and the junction-box class.
+- **Alternatives:** time-to-node priority for ramp merges (the ramp car that arrives later yields at the gore): a
+  larger change of the zipper; the side look-ahead through every in-edge of the previous node (ambiguous upstream:
+  the route's previous edge is where a car in my target lane comes from).
+- **Tests:** `bayenv-sim/tests/crash_forensics.rs`: merge-s1 ramp car 40 m before the node is the mainline car's
+  right-ahead neighbour (15.5 m, flag off: none); grid-s1 a car 12 m past the edge end / 10 m before its start is the
+  right-ahead / right-behind neighbour (flag off: none); merge-s1 the ramp car 10 m before its gore but closer to the
+  node is the mainline car's leader (flag off: hidden); `brake_decel` matches the dynamics. bayenv-gpu kernels.rs
+  patch test; obs parity (examples/obs_sweep, 5000 commuters, 3 / 6 min): inputs 12-19 equal on CPU and GPU with the
+  flags on; with GPU `side_lookahead=0` they differ in the rows the look-ahead fills.
+- **On camera:** "We recorded the last five seconds before every crash. A third of the rear-ends were cars that saw
+  the brake lights and pressed the brake in time; our drivers' feet just arrived a second and a half later."

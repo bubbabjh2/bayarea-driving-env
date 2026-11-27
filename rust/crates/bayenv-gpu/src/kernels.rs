@@ -224,7 +224,7 @@ pub fn patch_text(src: &str, file: &str) -> String {
 pub struct ModelFixes {
     pub cpu_connector_join: bool, pub contact_tangent: bool,
     pub wreck_real_mass: bool, pub curvature_dynamics: bool, pub wreck_end_stop: bool, pub contact_episodes: bool,
-    pub connector_barrier: bool, pub box_barrier: bool, pub brake_hold: bool, pub heavy_brakes: bool, pub barrier_soft_push: bool, pub impact_reverse: bool,
+    pub connector_barrier: bool, pub box_barrier: bool, pub wreck_cross: bool, pub chain_yield: bool, pub brake_hold: bool, pub heavy_brakes: bool, pub barrier_soft_push: bool, pub impact_reverse: bool,
     pub static_hold: bool, pub idle_creep: bool, pub mountable_kerbs: bool, pub lane_drop_hop: bool, pub diverge_giveup: bool, pub hill_rollback: bool,
     /// GpuOptions::obs_after_step (kernels/model_sense.wgsl MF_OBS_AFTER: the delay-compensation window after integrate)
     pub obs_after_step: bool,
@@ -250,6 +250,10 @@ pub struct ModelFixes {
     pub sector_snap: bool,
     /// GpuOptions::guide_stop_spawn (kernels/model_sense.wgsl MF_GUIDE_STOP)
     pub guide_stop_spawn: bool,
+    /// GpuOptions::side_lookahead (kernels/model_sense.wgsl MF_SIDE_LOOK)
+    pub side_lookahead: bool,
+    /// GpuOptions::ramp_merge_visible (kernels/model_leaders.wgsl MF_RAMP_VISIBLE)
+    pub ramp_merge_visible: bool,
     /// steer_delay in steps (None = the JS: steering delayed by the reaction time like the pedals)
     pub steer_delay_steps: Option<u32>,
     /// kernels/spawn_clearance.wgsl (spawn.wgsl; the host writes the start index into the spawn-queue entry)
@@ -280,13 +284,13 @@ impl ModelFixes {
     pub fn default_model() -> ModelFixes { ModelFixes { curvature_dynamics: false, brake_hold: false, spawn_clearance: false, ..ModelFixes::all() } }
     pub fn all() -> ModelFixes {
         ModelFixes { cpu_connector_join: true, contact_tangent: true, wreck_real_mass: true, curvature_dynamics: true, wreck_end_stop: true, contact_episodes: true,
-            connector_barrier: true, box_barrier: true, brake_hold: true, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, spawn_clearance: true,
-            static_hold: true, idle_creep: true, mountable_kerbs: true, lane_drop_hop: true, diverge_giveup: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, deadlock_policy: true, gradual_tow: true, junction_priority: true, junction_priority_inputs: true, deadlock_inputs: true, control_past_stop: true, steer_delay_steps: Some(3) }
+            connector_barrier: true, box_barrier: true, wreck_cross: true, chain_yield: true, brake_hold: true, heavy_brakes: true, barrier_soft_push: true, impact_reverse: true, spawn_clearance: true,
+            static_hold: true, idle_creep: true, mountable_kerbs: true, lane_drop_hop: true, diverge_giveup: true, hill_rollback: true, obs_after_step: true, guide_in_box: true, obs_ring_fix: true, junction_obstacle: true, waits_prev_step: true, box_standstill: true, lane_end_into: true, junction_cand_cap: true, sense_list_behind: true, guide_odometer: true, side_lookahead: true, ramp_merge_visible: true, sector_snap: true, guide_stop_spawn: true, wreck_lane_core: true, wreck_side_pass: true, scene_lane_end: true, single_lane_squeeze: true, deadlock_policy: true, gradual_tow: true, junction_priority: true, junction_priority_inputs: true, deadlock_inputs: true, control_past_stop: true, steer_delay_steps: Some(3) }
     }
     /// kernels/model_integrate.wgsl is applied (any of its flags on)
     pub fn integrate_on(&self) -> bool { self.curvature_dynamics || self.wreck_end_stop || self.brake_hold || self.heavy_brakes || self.impact_reverse || self.static_hold || self.idle_creep || self.lane_drop_hop || self.diverge_giveup || self.steer_delay_steps.is_some() || self.hill_rollback }
     /// kernels/model_contacts.wgsl is applied (any of its flags on)
-    pub fn contacts_on(&self) -> bool { self.wreck_real_mass || self.contact_episodes || self.connector_barrier || self.box_barrier || self.barrier_soft_push || self.impact_reverse || self.mountable_kerbs || self.hill_rollback }
+    pub fn contacts_on(&self) -> bool { self.wreck_real_mass || self.contact_episodes || self.connector_barrier || self.box_barrier || self.wreck_cross || self.barrier_soft_push || self.impact_reverse || self.mountable_kerbs || self.hill_rollback }
 }
 fn mf_consts(pairs: &[(&str, bool)]) -> String { pairs.iter().map(|(n, b)| format!("const MF_{n}: bool = {b};\n")).collect() }
 /// Model patches selected by GpuOptions (default off: the JS kernels unchanged) for the kernel file `file`.
@@ -313,16 +317,16 @@ fn model_patches_inner(src: String, file: &str, m: &ModelFixes) -> String {
         "contacts" => {
             let src = if m.contact_tangent { patch_text(&src, "contact_tangent") } else { src };
             if !m.contacts_on() { return src; }
-            mf_consts(&[("WRECK_REAL_MASS", m.wreck_real_mass), ("IMPACT_REVERSE", m.impact_reverse), ("SOFT_PUSH", m.barrier_soft_push), ("EPISODES", m.contact_episodes), ("CONN_BARRIER", m.connector_barrier), ("BOX_BARRIER", m.box_barrier), ("MOUNTABLE_KERBS", m.mountable_kerbs), ("ROLLBACK", m.hill_rollback)])
+            mf_consts(&[("WRECK_REAL_MASS", m.wreck_real_mass), ("IMPACT_REVERSE", m.impact_reverse), ("SOFT_PUSH", m.barrier_soft_push), ("EPISODES", m.contact_episodes), ("CONN_BARRIER", m.connector_barrier), ("WRECK_CROSS", m.wreck_cross), ("BOX_BARRIER", m.box_barrier), ("MOUNTABLE_KERBS", m.mountable_kerbs), ("ROLLBACK", m.hill_rollback)])
                 + &patch_text(&src, "model_contacts")
         }
         "spawn" if m.spawn_clearance => patch_text(&src, "spawn_clearance"),
         "perceive" if m.sector_snap => format!("const MF_SECTOR_SNAP: bool = {};\n", m.sector_snap) + &patch_text(&src, "model_perceive"),
-        "leaders" if m.waits_prev_step || m.lane_end_into => format!("const MF_WAITS_PREV: bool = {};\nconst MF_LANE_END_INTO: bool = {};\n", m.waits_prev_step, m.lane_end_into) + &patch_text(&src, "model_leaders"),
+        "leaders" if m.waits_prev_step || m.lane_end_into || m.ramp_merge_visible => format!("const MF_WAITS_PREV: bool = {};\nconst MF_LANE_END_INTO: bool = {};\nconst MF_RAMP_VISIBLE: bool = {};\n", m.waits_prev_step, m.lane_end_into, m.ramp_merge_visible) + &patch_text(&src, "model_leaders"),
         "junction" if m.box_standstill || m.junction_cand_cap => format!("const MF_BOX_STILL: bool = {};\nconst CAND_SWEPT: u32 = {}u;\nconst CAND_PATH: u32 = {}u;\n", m.box_standstill, if m.junction_cand_cap { 128 } else { 32 }, if m.junction_cand_cap { 128 } else { 48 }) + &patch_text(&src, "model_junction"),
-        "jyield" if m.junction_obstacle => format!("const MF_JUNC_OBST: bool = {};\n", m.junction_obstacle) + &patch_text(&src, "model_jyield"),
-        "sense" if (m.steer_delay_steps.is_some() || m.obs_after_step || m.guide_in_box || m.obs_ring_fix || m.junction_obstacle || m.sense_list_behind || m.guide_odometer || m.guide_stop_spawn) && std::env::var("BAYENV_NO_SENSE_PATCH").is_err() =>   // diagnostics: BAYENV_NO_SENSE_PATCH=1 = the JS window
-            format!("const MF_STEER_DELAY: i32 = {};\nconst MF_OBS_AFTER: bool = {};\nconst MF_GUIDE_BOX: bool = {};\nconst MF_RING_FIX: bool = {};\nconst MF_JUNC_OBST: bool = {};\nconst MF_LIST_BEHIND: bool = {};\nconst MF_GUIDE_ODO: bool = {};\nconst MF_GUIDE_STOP: bool = {};\n", m.steer_delay_steps.map_or(-1, |k| k as i32), m.obs_after_step, m.guide_in_box, m.obs_ring_fix, m.junction_obstacle, m.sense_list_behind, m.guide_odometer, m.guide_stop_spawn) + &patch_text(&src, "model_sense"),
+        "jyield" if m.junction_obstacle => format!("const MF_JUNC_OBST: bool = {};\nconst MF_CHAIN_YIELD: bool = {};\n", m.junction_obstacle, m.chain_yield) + &patch_text(&src, "model_jyield"),
+        "sense" if (m.steer_delay_steps.is_some() || m.obs_after_step || m.guide_in_box || m.obs_ring_fix || m.junction_obstacle || m.sense_list_behind || m.guide_odometer || m.guide_stop_spawn || m.side_lookahead) && std::env::var("BAYENV_NO_SENSE_PATCH").is_err() =>   // diagnostics: BAYENV_NO_SENSE_PATCH=1 = the JS window
+            format!("const MF_STEER_DELAY: i32 = {};\nconst MF_OBS_AFTER: bool = {};\nconst MF_GUIDE_BOX: bool = {};\nconst MF_RING_FIX: bool = {};\nconst MF_JUNC_OBST: bool = {};\nconst MF_LIST_BEHIND: bool = {};\nconst MF_GUIDE_ODO: bool = {};\nconst MF_GUIDE_STOP: bool = {};\nconst MF_SIDE_LOOK: bool = {};\n", m.steer_delay_steps.map_or(-1, |k| k as i32), m.obs_after_step, m.guide_in_box, m.obs_ring_fix, m.junction_obstacle, m.sense_list_behind, m.guide_odometer, m.guide_stop_spawn, m.side_lookahead) + &patch_text(&src, "model_sense"),
         _ => src,
     }
 }
@@ -460,11 +464,16 @@ mod tests {
         let sp = super::model_patches(super::load("spawn"), "spawn", &all);
         assert!(sp.contains("v.routePos = k0;") && sp.contains("bitcast<f32>(q.p1)"));
         assert_eq!(super::model_patches(super::load("spawn"), "spawn", &ModelFixes::default_model()), super::load("spawn"), "spawn_clearance off: the JS kernel");
-        let one: [fn(&mut ModelFixes); 40] = [|m| m.deadlock_inputs = true, |m| m.diverge_giveup = true, |m| m.control_past_stop = true, |m| m.junction_priority_inputs = true, |m| m.junction_priority = true, |m| m.gradual_tow = true, |m| m.wreck_lane_core = true, |m| m.wreck_side_pass = true, |m| m.scene_lane_end = true, |m| m.single_lane_squeeze = true, |m| m.deadlock_policy = true, |m| m.box_barrier = true, |m| m.lane_drop_hop = true, |m| m.wreck_real_mass = true, |m| m.curvature_dynamics = true, |m| m.wreck_end_stop = true, |m| m.contact_episodes = true,
+        let one: [fn(&mut ModelFixes); 44] = [|m| m.chain_yield = true, |m| m.wreck_cross = true, |m| m.side_lookahead = true, |m| m.ramp_merge_visible = true, |m| m.deadlock_inputs = true, |m| m.diverge_giveup = true, |m| m.control_past_stop = true, |m| m.junction_priority_inputs = true, |m| m.junction_priority = true, |m| m.gradual_tow = true, |m| m.wreck_lane_core = true, |m| m.wreck_side_pass = true, |m| m.scene_lane_end = true, |m| m.single_lane_squeeze = true, |m| m.deadlock_policy = true, |m| m.box_barrier = true, |m| m.lane_drop_hop = true, |m| m.wreck_real_mass = true, |m| m.curvature_dynamics = true, |m| m.wreck_end_stop = true, |m| m.contact_episodes = true,
             |m| m.connector_barrier = true, |m| m.brake_hold = true, |m| m.heavy_brakes = true, |m| m.barrier_soft_push = true, |m| m.impact_reverse = true, |m| m.spawn_clearance = true,
             |m| m.static_hold = true, |m| m.idle_creep = true, |m| m.steer_delay_steps = Some(3), |m| m.mountable_kerbs = true, |m| m.hill_rollback = true, |m| m.obs_after_step = true, |m| m.guide_in_box = true, |m| m.obs_ring_fix = true, |m| m.junction_obstacle = true, |m| m.waits_prev_step = true, |m| m.box_standstill = true, |m| m.lane_end_into = true, |m| m.junction_cand_cap = true, |m| m.sense_list_behind = true, |m| m.guide_odometer = true, |m| m.sector_snap = true, |m| m.guide_stop_spawn = true];
         let se = super::model_patches(super::load("sense"), "sense", &all);
         assert!(se.contains("const MF_STEER_DELAY: i32 = 3;") && se.contains("pending = last sds steps"));
+        assert!(se.contains("const MF_SIDE_LOOK: bool = true;") && se.contains("fn sideAheadNext(") && se.contains("sideBehindPrev(v, pi, u32(lc))"), "side_lookahead patch");
+        let le = super::model_patches(super::load("leaders"), "leaders", &all);
+        assert!(le.contains("const MF_RAMP_VISIBLE: bool = true;") && le.contains("if (!MF_RAMP_VISIBLE && gE2 >= 0.0"), "ramp_merge_visible patch");
+        let le0 = super::model_patches(super::load("leaders"), "leaders", &ModelFixes { ramp_merge_visible: true, ..ModelFixes::default() });
+        assert!(le0.contains("const MF_RAMP_VISIBLE: bool = true;"), "ramp_merge_visible alone applies the leaders patch");
         assert_eq!(super::model_patches(super::load("sense"), "sense", &ModelFixes::default()), super::load("sense"), "steer_delay off: the JS kernel");
         for f in one { let m = only(f); for file in ["integrate", "contacts", "spawn", "sense", "jyield", "leaders", "junction", "perceive", "ops"] { let _ = super::model_patches(super::load(file), file, &m); } }
     }

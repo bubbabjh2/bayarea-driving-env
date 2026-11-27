@@ -137,7 +137,8 @@ impl Sim {
                 if !mov_i && !mov_j { continue; }
                 if jm::abs(f(vs.y[j]) - yi) > layer { continue; }
                 if vs.edge[j] == vs.edge[i] && jm::abs(f(vs.s[j]) - f(vs.s[i])) > f(vs.hl[i]) + f(vs.hl[j]) + 1.0 { continue; }
-                if vs.edge[j] != vs.edge[i] && !adjacent_or_freeway_free(&g, vs.edge[i] as usize, vs.edge[j] as usize) { continue; }
+                let wreck = self.opts.wreck_cross_contacts && (si == STATE_CRASHED || sj == STATE_CRASHED);
+                if vs.edge[j] != vs.edge[i] && !wreck && !adjacent_or_freeway_free(&g, vs.edge[i] as usize, vs.edge[j] as usize) { continue; }
                 let sweep_j = jm::hypot(f(vs.x[j]) - f(vs.px[j]), f(vs.z[j]) - f(vs.pz[j]));
                 let hd_j = jm::hypot(f(vs.hl[j]), f(vs.hw[j]));
                 if jm::hypot(f(vs.x[j]) - xi, f(vs.z[j]) - zi) > hd_i + hd_j + sweep_i + sweep_j { continue; }
@@ -314,7 +315,8 @@ impl Sim {
             if !mov_i && !mov_j { return true; }
             if jm::abs(f(vs.y[j]) - yi) > layer { return true; }
             if vs.edge[j] == vs.edge[i] && jm::abs(f(vs.s[j]) - f(vs.s[i])) > f(vs.hl[i]) + f(vs.hl[j]) + 1.0 { return true; }
-            if vs.edge[j] != vs.edge[i] && !adjacent_or_freeway_free(g, vs.edge[i] as usize, vs.edge[j] as usize) { return true; }
+            let wreck = self.opts.wreck_cross_contacts && (vs.state[i] == STATE_CRASHED || vs.state[j] == STATE_CRASHED);
+            if vs.edge[j] != vs.edge[i] && !wreck && !adjacent_or_freeway_free(g, vs.edge[i] as usize, vs.edge[j] as usize) { return true; }
             let sweep_j = jm::hypot(f(vs.x[j]) - f(vs.px[j]), f(vs.z[j]) - f(vs.pz[j]));
             let hd_j = jm::hypot(f(vs.hl[j]), f(vs.hw[j]));
             if jm::hypot(f(vs.x[j]) - xi, f(vs.z[j]) - zi) > hd_i + hd_j + sweep_i + sweep_j { return true; }

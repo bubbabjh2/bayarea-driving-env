@@ -204,3 +204,12 @@ fn resolveOne(k: u32) {
     crashEvent(i, j, res.dvA, res.dvB, res.closing, c.px, c.pz, vi.speed, vj.speed, c.nx, c.nz, ps, lastEv);
   }
 //#end
+//   MF_WRECK_CROSS      wreck_cross_contacts (bayenv-sim contacts.rs): a pair with a CRASHED car skips adjacentOrFreewayFree
+//                       (a wreck across a freeway median lies on the opposite carriageway, an edge it shares no node with).
+//#orig adjacency
+        if (vj.edge != vi.edge && !adjacentOrFreewayFree(vi.edge, vj.edge)) { continue; }
+//#end
+//#patch adjacency
+        let wreckX = MF_WRECK_CROSS && (vi.state == CRASHED || vj.state == CRASHED);
+        if (vj.edge != vi.edge && !wreckX && !adjacentOrFreewayFree(vi.edge, vj.edge)) { continue; }
+//#end
