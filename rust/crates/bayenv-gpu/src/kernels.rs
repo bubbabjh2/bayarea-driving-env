@@ -296,7 +296,18 @@ impl ModelFixes {
 fn mf_consts(pairs: &[(&str, bool)]) -> String { pairs.iter().map(|(n, b)| format!("const MF_{n}: bool = {b};\n")).collect() }
 /// Model patches selected by GpuOptions (default off: the JS kernels unchanged) for the kernel file `file`.
 /// `file` "contacts" also covers kernels/resolve_fused.wgsl (contacts.wgsl + collidefns.wgsl included unchanged).
-pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String { giveup_patch(model_patches_outer(src, file, m), file) }
+pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String { fuelrange_patch(routefix_patch(giveup_patch(model_patches_outer(src, file, m), file), file), file) }
+/// prototype BAYENV_FUELRANGE (see sim.rs fuelrange_on): EV_LOWFUEL b = spawn flag | range (m) << 1
+fn fuelrange_patch(s: String, file: &str) -> String {
+    if !crate::sim::fuelrange_on() { return s; }
+    let rep = |s: String, a: &str, b: &str| -> String { assert_eq!(s.matches(a).count(), 1, "fuelrange patch anchor: {a}"); s.replace(a, b) };
+    let rng = |t: &str, f: &str| format!("(min(u32({f} / (litresPerKm({t}, P.fuelPlanSpeed) * P.fuelPlanFactor) * 1000.0), 0x3fffffffu) << 1u)");
+    match file {
+        "integrate" => rep(s, "emit(EV_LOWFUEL, i, v.edge, 0u);", &format!("emit(EV_LOWFUEL, i, v.edge, {});", rng("pi.typeIdx", "v.fuel"))),
+        "spawn" => rep(s, "emit(EV_LOWFUEL, i, e, 1u);", &format!("emit(EV_LOWFUEL, i, e, 1u | {});", rng("q.par.typeIdx", "v.fuel"))),
+        _ => s,
+    }
+}
 /// prototype (capacity-2026-11-28): BAYENV_GIVEUP = any of "refuel,junc" (unset = unchanged); see sim.rs giveup_flags
 fn giveup_patch(s: String, file: &str) -> String {
     let (refuel, junc) = crate::sim::giveup_flags();
@@ -322,6 +333,72 @@ fn giveup_patch(s: String, file: &str) -> String {
     case 13u: {"),
         _ => s,
     }
+}
+/// prototype (capacity-2026-11-29): BAYENV_ROUTEFIX (unset = unchanged; see sim.rs routefix_on). The route ops 9 / 14 / 15
+/// accept a route whose first 8 edges contain the car's current edge (it moved on before the op landed): routePos = that
+/// index, routeTotal less the edges before it; on a connector the next route edge must be the connector's out-edge (op 9
+/// and op 15 also take a car on a connector). A rejected op emits event 24 (slot, GPU routeOff, op << 24 | routeLen) so
+/// the host puts its route / station mirror back to what the GPU has.
+fn routefix_patch(s: String, file: &str) -> String {
+    if file != "ops" || !crate::sim::routefix_on() { return s; }
+    assert!(s.contains("case 15u: {"), "BAYENV_ROUTEFIX needs BAYENV_GIVEUP=refuel (op 15)");
+    let rep = |s: String, a: &str, b: &str| -> String { assert_eq!(s.matches(a).count(), 1, "routefix patch anchor: {a}"); s.replace(a, b) };
+    let s = rep(s, "@compute @workgroup_size(64)", "fn rfMatch(i: u32, off: u32, len: u32) -> i32 {
+  let cn = vConn(veh[i]);
+  for (var k = 0u; k < min(len, 8u); k = k + 1u) {
+    if ((routes[off + k] & ROUTE_EDGE_MASK) == veh[i].edge) {
+      if (cn < 0 || (k + 1u < len && (routes[off + k + 1u] & ROUTE_EDGE_MASK) == movOutEdge(u32(cn)))) { return i32(k); }
+      return -1;
+    }
+  }
+  return -1;
+}
+fn rfPre(off: u32, k: u32) -> f32 { var t = 0.0; for (var j = 0u; j < k; j = j + 1u) { t = t + eLength(routes[off + j] & ROUTE_EDGE_MASK); } return t; }
+fn rfReject(i: u32, code: u32) { emit(24u, i, par[i].routeOff, (code << 24u) | (par[i].routeLen & 0xffffffu)); }
+fn rfLate(i: u32, k: i32, code: u32) { if (k > 0 || vConn(veh[i]) >= 0) { emit(25u, i, u32(k), code); } }
+@compute @workgroup_size(64)");
+    // op 9 SET_ROUTE_REFUEL
+    let s = rep(s, "      if ((routes[o.z] & ROUTE_EDGE_MASK) == veh[i].edge && veh[i].state == DRIVING && veh[i].refuelState == 0u) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = 0u;
+        veh[i].stopPos = bitcast<i32>(routes[o.z - 2u]);
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]);", "      let rk = rfMatch(i, o.z, o.w);
+      if (rk >= 0 && veh[i].state == DRIVING && veh[i].refuelState == 0u && bitcast<i32>(routes[o.z - 2u]) >= rk) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = u32(rk); rfLate(i, rk, 9u);
+        veh[i].stopPos = bitcast<i32>(routes[o.z - 2u]);
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]) - rfPre(o.z, u32(rk));");
+    let s = rep(s, "      } else {
+        veh[i].flags = veh[i].flags & ~F_FUELREQ;
+      }", "      } else {
+        veh[i].flags = veh[i].flags & ~F_FUELREQ; rfReject(i, 9u);
+      }");
+    // op 14 SET_ROUTE
+    let s = rep(s, "      if ((routes[o.z] & ROUTE_EDGE_MASK) == veh[i].edge && veh[i].state == DRIVING && veh[i].refuelState == 0u && (cn < 0 || (o.w > 1u && (routes[o.z + 1u] & ROUTE_EDGE_MASK) == movOutEdge(u32(cn))))) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = 0u;
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]); veh[i].routeDist = veh[i].s;
+        let v = veh[i]; let t = vTarget(v); if (t >= 0) { veh[i].lanes = packLanes(vLane(v), vLo(v), vHi(v), i32(vLane(v))); }
+      }", "      let rk = rfMatch(i, o.z, o.w);
+      if (rk >= 0 && veh[i].state == DRIVING && veh[i].refuelState == 0u) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = u32(rk); rfLate(i, rk, 14u);
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]) - rfPre(o.z, u32(rk)); veh[i].routeDist = veh[i].s;
+        let v = veh[i]; let t = vTarget(v); if (t >= 0) { veh[i].lanes = packLanes(vLane(v), vLo(v), vHi(v), i32(vLane(v))); }
+      } else { rfReject(i, 14u); }");
+    // op 15 (giveup / missed re-plan of a refuel car)
+    let s = rep(s, "      if ((routes[o.z] & ROUTE_EDGE_MASK) == veh[i].edge && veh[i].state == DRIVING && veh[i].refuelState <= 1u && vConn(veh[i]) < 0) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = 0u;
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]); veh[i].routeDist = veh[i].s;
+        let sp = bitcast<i32>(routes[o.z - 2u]);", "      let rk = rfMatch(i, o.z, o.w); let sp0 = bitcast<i32>(routes[o.z - 2u]);
+      if (rk >= 0 && veh[i].state == DRIVING && veh[i].refuelState <= 1u) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = u32(rk); rfLate(i, rk, 15u);
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]) - rfPre(o.z, u32(rk)); veh[i].routeDist = veh[i].s;
+        let sp = select(-1, sp0, sp0 >= rk);");
+    let s = rep(s, "        let v = veh[i]; let t = vTarget(v); if (t >= 0) { veh[i].lanes = packLanes(vLane(v), vLo(v), vHi(v), i32(vLane(v))); }
+      }
+    }
+    case 13u: {", "        let v = veh[i]; let t = vTarget(v); if (t >= 0) { veh[i].lanes = packLanes(vLane(v), vLo(v), vHi(v), i32(vLane(v))); }
+      } else { rfReject(i, 15u); }
+    }
+    case 13u: {");
+    s
 }
 fn model_patches_outer(src: String, file: &str, m: &ModelFixes) -> String {
     let out = model_patches_inner(wreck_flow_patches(src, file, m), file, m);

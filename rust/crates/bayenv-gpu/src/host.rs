@@ -799,11 +799,12 @@ impl GpuSim {
     fn run_refuel_jobs(&mut self, jobs: Vec<RefuelJob>) {
         if jobs.is_empty() { return; }
         let ods: Vec<(i32, i32)> = jobs.iter().filter_map(|j| if let RefuelJob::Plan(_, _, f, g) = *j { Some((f, g)) } else { None }).collect();
+        let ranges: Vec<f64> = jobs.iter().filter_map(|j| if let RefuelJob::Plan(s, _, _, _) = *j { Some(self.refuel_range.get(&s).copied().unwrap_or(f64::INFINITY)) } else { None }).collect();
         let plans = if ods.is_empty() { Vec::new() } else {
             self.ensure_router();
             let world = self.world.clone();
             let st = self.x.stations.as_mut().unwrap(); let mut r = NavRef(self.router.as_mut().unwrap());
-            st.net.plan_many(&world.graph, &mut r, &ods)
+            if crate::sim::fuelrange_on() { st.net.plan_many_range(&world.graph, &mut r, &ods, &ranges) } else { st.net.plan_many(&world.graph, &mut r, &ods) }
         };
         let mut plans = plans.into_iter();
         for j in jobs {
@@ -844,19 +845,20 @@ impl GpuSim {
         let plan = if from != goal && self.x.stations.is_some() {
             let world = self.world.clone();
             let st = self.x.stations.as_mut().unwrap(); let mut nr = NavRef(self.router.as_mut().unwrap());
-            let p = st.net.plan_many(&world.graph, &mut nr, &[(from as i32, goal as i32)]).pop().flatten();
+            let rg = [self.refuel_range.get(&r.slot).copied().unwrap_or(f64::INFINITY)];   // FUELRANGE: range at the last fuel request (stale: an upper bound)
+            let p = if crate::sim::fuelrange_on() { st.net.plan_many_range(&world.graph, &mut nr, &[(from as i32, goal as i32)], &rg) } else { st.net.plan_many(&world.graph, &mut nr, &[(from as i32, goal as i32)]) }.pop().flatten();
             if !st.net.node.is_empty() { st.net.count(&p); }
             p
         } else { None };
         let (path, stop, station): (Vec<i32>, i32, i32) = match plan {
-            Some(p) => (p.edges.clone(), p.stop_index as i32 + 2, p.station as i32),
+            Some(p) => (p.edges.clone(), p.stop_index as i32 + if r.prefix >= 0 { 2 } else { 1 }, p.station as i32),
             None => {
                 let p = if from == goal { Some(Vec::new()) } else { self.router.as_mut().unwrap().route(from, goal) };
                 match p { Some(v) => (v.into_iter().map(|x| x as i32).collect(), -1, -1),
                     None => { self.counters.reroute_failed += 1; let d = self.missed_diag.entry(r.slot).or_insert([0.0; 4]); d[2] += 1.0; return; } }
             }
         };
-        let mut edges = Vec::with_capacity(path.len() + 2); edges.push(r.prefix as i32); edges.push(r.edge as i32); edges.extend_from_slice(&path);
+        let mut edges = Vec::with_capacity(path.len() + 2); if r.prefix >= 0 { edges.push(r.prefix as i32); } edges.push(r.edge as i32); edges.extend_from_slice(&path);
         let g = &self.world.graph; let mut total = 0.0; for &e in &edges { total += g.length[e as usize]; }
         let words = self.pack_one(&edges);
         let mut block = Vec::with_capacity(words.len() + 2); block.push(stop as u32); block.push(f32bits(total)); block.extend_from_slice(&words);

@@ -380,7 +380,9 @@ pub struct SceneImport {
 pub struct Counters { pub minor_contacts: u64, pub crash_events: u64, pub crashes: u64, pub crashed_vehicles: u64, pub secondary_crashes: u64, pub stranded: u64, pub towed: u64,
     pub cleared: u64, pub spawned: u64, pub refuel_plan_failed: u64, pub events_dropped: u64, pub signal_violations: u64, pub stop_violations: u64, pub pull_overs: u64,
     pub towed_to_shoulder: u64, pub hauled_away: u64, pub missed_exits: u64, pub stuck_labels: u64, pub reroutes: u64, pub reroute_failed: u64, pub no_route: u64,
-    pub by_severity: [u64; 4], pub stale_departures: u64, pub depart_reroutes: u64, pub depart_nudges: u64, pub refuel_planned: u64, pub refuelled: u64, pub reentered: u64, pub giveup_refuel: u64 }
+    pub by_severity: [u64; 4], pub stale_departures: u64, pub depart_reroutes: u64, pub depart_nudges: u64, pub refuel_planned: u64, pub refuelled: u64, pub reentered: u64, pub giveup_refuel: u64,
+    /// BAYENV_ROUTEFIX: route ops (9 / 14 / 15) sent, and rejected on the GPU (event 24)
+    pub route_ops: u64, pub route_rejected: u64, pub route_late: u64, pub refuel_missed_replan: u64, pub refuel_reroute_skipped: u64 }
 
 
 struct ScanLevel { n: usize, blocks: usize }
@@ -457,6 +459,10 @@ pub struct GpuSim {
     pub missed_diag: HashMap<u32, [f64; 4]>,
     /// BAYENV_GIVEUP=refuel (prototype): slot -> trip of its last applied refuel plan (a planned stop on the route)
     pub(crate) refuel_trip: HashMap<u32, i32>,
+    /// BAYENV_ROUTEFIX: slot -> (route off, len, station, refuel trip) before a route op sent this frame (restored on event 24)
+    pub(crate) rf_prev: HashMap<u32, (u32, u32, i32, Option<i32>)>,
+    /// BAYENV_FUELRANGE: slot -> range (m) at its last fuel request (EV_LOWFUEL b >> 1)
+    pub(crate) refuel_range: HashMap<u32, f64>,
     last_reroute: HashMap<u32, (f64, i32)>,
     lot: u32,
     new_pose: bool,
@@ -635,7 +641,7 @@ impl GpuSim {
             route_words: 0, route_cap: 0, route_mirror: Vec::new(), edge_head: vec![0; blob.e], block_free: (0..opts.max_blocks as u32).rev().collect(), block_next: vec![0; opts.max_blocks],
             free: (0..cap as u32).rev().collect(), slot_trip: vec![-1; cap], slot_route: vec![0; cap * 2], slot_station: vec![-1; cap],
             queue_free: (0..opts.spawn_queue as u32).rev().collect(), queue_high: 0, ops_pending: Vec::new(), wrecks: HashMap::new(), in_crash: HashSet::new(), tows: HashMap::new(), crash_x: HashMap::new(),
-            refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), missed_diag: HashMap::new(), refuel_trip: HashMap::new(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
+            refuel_queue: Vec::new(), refuel_live: Default::default(), spawn_by_in: None, reroute_queue: Default::default(), missed_diag: HashMap::new(), refuel_trip: HashMap::new(), rf_prev: HashMap::new(), refuel_range: HashMap::new(), last_reroute: HashMap::new(), lot: 0, new_pose: false, crashes: Vec::new(), active: Vec::new(),
             counters: Counters::default(), gpu_stats: [0; 64], events: Vec::new(), closed_key: None, closed_n: 0, closed_edges: Vec::new(),
             edge_speed_ema: HashMap::new(), edge_speed_order: Vec::new(), traffic_penalty: HashMap::new(), penalty_order: Vec::new(), pending_penalty: None, next_traffic: -1e9,
             router: None, packer: None, out_staging: None, half: None, rec: Default::default(), rec_mark: 0, missed_pending: Vec::new(), pending: None, staging, io_host: vec![0; io_words], profiler: None, js_stages: false, fast_search_ok: false, v4_tb_n, v4_tb_off, x: Default::default(), blob, gpu, opts,
@@ -1225,7 +1231,14 @@ impl GpuSim {
         self.gpu.write("ops", bytemuck::cast_slice(&w), 0);
         n
     }
-    fn op(&mut self, code: u32, slot: u32, a: u32, b: u32) { self.ops_pending.extend_from_slice(&[code, slot, a, b]); }
+    fn op(&mut self, code: u32, slot: u32, a: u32, b: u32) {
+        if routefix_on() && (code == op::SET_ROUTE_REFUEL || code == op::SET_ROUTE || code == 15) {
+            self.counters.route_ops += 1; let s = slot as usize;
+            let prev = (self.slot_route[2 * s], self.slot_route[2 * s + 1], self.slot_station[s], self.refuel_trip.get(&slot).copied());
+            self.rf_prev.entry(slot).or_insert(prev);
+        }
+        self.ops_pending.extend_from_slice(&[code, slot, a, b]);
+    }
 
     fn event(&mut self, kind: &'static str, slot: i64, a: f64, b: f64) {
         if self.opts.keep_events { self.events.push(Event { time: self.time, kind, slot, a, b }); if self.events.len() > 20000 { self.events.drain(..10000); } }
@@ -1233,6 +1246,7 @@ impl GpuSim {
 
     fn ingest(&mut self) {
         let mut io = std::mem::take(&mut self.io_host);
+        let rf_prev = std::mem::take(&mut self.rf_prev);
         self.gpu_stats.copy_from_slice(&io[io::STATS..io::STATS + 64]);
         let n = io[io::EVCOUNT] as usize; let cap = self.opts.ev_cap;
         if n > cap { self.counters.events_dropped += (n - cap) as u64; }
@@ -1262,7 +1276,9 @@ impl GpuSim {
                     c.ha = hh(a & 0xFFFF); c.hb = hh(a >> 16); c.closing = (b & 0xFFFF) as f64 / 10.0; c.lane_a = (b >> 16) & 255; c.lane_b = b >> 24; c.has_h = true; } }
                 ev::STUCK => { self.counters.stuck_labels += 1; self.event("stuck", slot as i64, self.slot_trip[slot as usize] as f64, bf(b)); }
                 ev::SPAWN => { self.queue_free.push(a); self.counters.spawned += 1; self.event("spawn", slot as i64, self.slot_trip[slot as usize] as f64, b as f64); }
-                ev::LOWFUEL => { if b == 0 { self.refuel_live.insert(slot); } else { self.refuel_live.remove(&slot); } self.refuel_queue.push((slot, a)) }
+                ev::LOWFUEL => { if b & 1 == 0 { self.refuel_live.insert(slot); } else { self.refuel_live.remove(&slot); }
+                    if fuelrange_on() { self.refuel_range.insert(slot, (b >> 1) as f64); }
+                    self.refuel_queue.push((slot, a)) }
                 ev::STATION => self.enter_station(slot),
                 ev::REENTER => { if self.x.in_lot.remove(&slot) { self.lot -= 1; } self.slot_station[slot as usize] = -1; self.refuel_trip.remove(&slot); self.counters.reentered += 1; self.event("refuelLeave", slot as i64, 0.0, 0.0); }
                 ev::CRASH => { let cx = self.crash_x.remove(&slot); self.crash_v4(slot, a, (b & 0xFFFF) as f64 / 10.0, (b >> 16) as f64 / 10.0, cx); }
@@ -1272,6 +1288,16 @@ impl GpuSim {
                     self.counters.minor_contacts += 1; self.counters.crash_events += 1; self.by_sev(dv);
                 }
                 ev::STRANDED => self.strand(slot),
+                25 => { self.counters.route_late += 1; }   // BAYENV_ROUTEFIX: op landed after the car moved on / on a connector (old rule: rejected)
+                24 => {
+                    // BAYENV_ROUTEFIX: the GPU rejected a route op; mirror what the GPU has (route), and the station state before the op
+                    self.counters.route_rejected += 1; let s = slot as usize;
+                    self.slot_route[2 * s] = a; self.slot_route[2 * s + 1] = b & 0xFF_FFFF;
+                    if let Some(&(_, _, st, rt)) = rf_prev.get(&slot) {
+                        self.slot_station[s] = st;
+                        match rt { Some(t) => { self.refuel_trip.insert(slot, t); } None => { self.refuel_trip.remove(&slot); } }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1641,7 +1667,13 @@ impl GpuSim {
             let route = self.route_of(r.slot); if route.is_empty() { continue; }
             let g = &self.world.graph;
             let goal = g.to[(route[route.len() - 1] & 0xFFFFF) as usize] as usize; let from = g.to[r.edge as usize] as usize;
-            if r.missed && r.prefix >= 0 && giveup_flags().0 && self.refuel_trip.get(&r.slot) == Some(&r.trip) {
+            let refuel_car = self.refuel_trip.get(&r.slot) == Some(&r.trip);
+            if routefix_on() && refuel_car && !r.missed { self.counters.refuel_reroute_skipped += 1; continue; }   // op 14 would be rejected (refuelState 1)
+            if routefix_on() && refuel_car && r.missed && r.prefix < 0 {
+                self.run_reroutes(std::mem::take(&mut jobs), &pen); in_batch.clear();
+                self.counters.refuel_missed_replan += 1; self.giveup_replan(r, from, goal); continue;
+            }
+            if r.missed && r.prefix >= 0 && giveup_flags().0 && refuel_car {
                 // prototype BAYENV_GIVEUP=refuel: the car has a planned refuel stop; re-plan the stop on the new route
                 self.run_reroutes(std::mem::take(&mut jobs), &pen); in_batch.clear();
                 self.giveup_replan(r, from, goal); continue;
@@ -1895,6 +1927,14 @@ pub fn canonical_event_order(evs: &mut [u32]) {
 /// BAYENV_GIVEUP (prototype, capacity-2026-11-28; unset = unchanged): "refuel" lets diverge_giveup fire for a car with a
 /// planned refuel stop (refuelState 1) and re-plans the stop from the edge it takes (op 15); "junc" lets giveup take an
 /// out-edge reached through a junction hop (non-strict), not only a strict one. Read once: (refuel, junc).
+/// BAYENV_ROUTEFIX (prototype, capacity-2026-11-29; unset = unchanged): route ops land when the car moved up to 7 edges on
+/// along the new route (kernels.rs routefix_patch); a rejected op puts the host mirror back (event 24); a missed exit of
+/// a refuel-planned car re-plans its stop (op 15, as BAYENV_GIVEUP=refuel), and a closure / slow reroute of one is skipped.
+pub(crate) fn routefix_on() -> bool { static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *F.get_or_init(|| std::env::var("BAYENV_ROUTEFIX").is_ok_and(|v| !v.is_empty() && v != "0")) }
+/// BAYENV_FUELRANGE (prototype, capacity-2026-11-29; unset = unchanged): EV_LOWFUEL carries the car's range
+/// (b = spawn flag | metres << 1, from fuel / (litres per km at plan speed x plan_factor)) and the station planner keeps
+/// to stations within it (fuel.rs plan_many_range).
+pub(crate) fn fuelrange_on() -> bool { static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *F.get_or_init(|| std::env::var("BAYENV_FUELRANGE").is_ok_and(|v| !v.is_empty() && v != "0")) }
 pub(crate) fn giveup_flags() -> (bool, bool) { static F: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new(); *F.get_or_init(|| { let v = std::env::var("BAYENV_GIVEUP").unwrap_or_default(); (v.contains("refuel"), v.contains("junc")) }) }
 /// BAYENV_MOUTH_HAUL (prototype, capacity-2026-11-27): see move_off_lanes. Read once.
 fn mouth_haul() -> bool { static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *F.get_or_init(|| std::env::var("BAYENV_MOUTH_HAUL").is_ok()) }
