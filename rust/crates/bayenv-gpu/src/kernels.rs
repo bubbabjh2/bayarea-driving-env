@@ -296,7 +296,34 @@ impl ModelFixes {
 fn mf_consts(pairs: &[(&str, bool)]) -> String { pairs.iter().map(|(n, b)| format!("const MF_{n}: bool = {b};\n")).collect() }
 /// Model patches selected by GpuOptions (default off: the JS kernels unchanged) for the kernel file `file`.
 /// `file` "contacts" also covers kernels/resolve_fused.wgsl (contacts.wgsl + collidefns.wgsl included unchanged).
-pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String {
+pub fn model_patches(src: String, file: &str, m: &ModelFixes) -> String { giveup_patch(model_patches_outer(src, file, m), file) }
+/// prototype (capacity-2026-11-28): BAYENV_GIVEUP = any of "refuel,junc" (unset = unchanged); see sim.rs giveup_flags
+fn giveup_patch(s: String, file: &str) -> String {
+    let (refuel, junc) = crate::sim::giveup_flags();
+    let rep = |s: String, a: &str, b: &str| -> String { assert_eq!(s.matches(a).count(), 1, "giveup patch anchor: {a}"); s.replace(a, b) };
+    match file {
+        "integrate" if s.contains("MF_DIVERGE_GIVEUP && P.hasLG") => {
+            let s = if refuel { rep(s, "vConn(v) < 0 && v.refuelState == 0u && v.laneEndSide != 0", "vConn(v) < 0 && v.refuelState <= 1u && v.laneEndSide != 0") } else { s };
+            if junc { rep(s, "if (o == en0 || i32(o) == eRev(v.edge) || hopMap(v.edge, o).x != 1) { continue; }", "if (o == en0 || i32(o) == eRev(v.edge)) { continue; }") } else { s }
+        }
+        "ops" if refuel => rep(s, "    case 13u: {", "    case 15u: {
+      // BAYENV_GIVEUP=refuel: diverge-giveup re-plan of a car with a planned refuel stop (host giveup_replan).
+      // a = routeOff, b = routeLen; routes[a-2] = stop index (i32, -1 = no stop), routes[a-1] = route length.
+      if ((routes[o.z] & ROUTE_EDGE_MASK) == veh[i].edge && veh[i].state == DRIVING && veh[i].refuelState <= 1u && vConn(veh[i]) < 0) {
+        par[i].routeOff = o.z; par[i].routeLen = o.w; veh[i].routePos = 0u;
+        veh[i].routeTotal = bitcast<f32>(routes[o.z - 1u]); veh[i].routeDist = veh[i].s;
+        let sp = bitcast<i32>(routes[o.z - 2u]);
+        veh[i].stopPos = sp;
+        if (sp >= 0) { veh[i].refuelState = 1u; veh[i].flags = (veh[i].flags | F_REFUEL) & ~F_FUELREQ; }
+        else { veh[i].refuelState = 0u; veh[i].flags = veh[i].flags & ~F_REFUEL; }
+        let v = veh[i]; let t = vTarget(v); if (t >= 0) { veh[i].lanes = packLanes(vLane(v), vLo(v), vHi(v), i32(vLane(v))); }
+      }
+    }
+    case 13u: {"),
+        _ => s,
+    }
+}
+fn model_patches_outer(src: String, file: &str, m: &ModelFixes) -> String {
     let out = model_patches_inner(wreck_flow_patches(src, file, m), file, m);
     match file {
         "integrate" if m.gradual_tow => mf_consts(&[("GRADUAL_TOW", true)]) + &patch_text(&out, "wreck_flow_tow"),

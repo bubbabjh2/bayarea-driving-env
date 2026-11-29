@@ -831,8 +831,44 @@ impl GpuSim {
         if self.refuel_live.remove(&slot) && self.opts.model_fixes().guide_stop_spawn { self.op(op::SET_FLAGS, slot, flag::GUIDE_STOP, 0); }
         self.slot_route[2 * slot as usize] = off as u32; self.slot_route[2 * slot as usize + 1] = edges.len() as u32;
         self.slot_station[slot as usize] = plan.station as i32;
+        self.refuel_trip.insert(slot, trip);
         self.counters.refuel_planned += 1;
         self.event("refuelPlanned", slot as i64, plan.station as f64, plan.detour_time);
+    }
+    /// BAYENV_GIVEUP=refuel (prototype): diverge-giveup reroute of a car with a planned refuel stop. Plans the stop again
+    /// from `took` (route [edge, took, plan...]); without a plan, the plain route and no stop (refuelState 0: the next fuel
+    /// check asks again). Applied with op 15 (SET_ROUTE_REFUEL that accepts refuelState 1; stop word -1 = no stop).
+    pub(super) fn giveup_replan(&mut self, r: crate::sim::Reroute, from: usize, goal: usize) {
+        if self.slot_trip[r.slot as usize] != r.trip { return; }
+        self.ensure_router();
+        let plan = if from != goal && self.x.stations.is_some() {
+            let world = self.world.clone();
+            let st = self.x.stations.as_mut().unwrap(); let mut nr = NavRef(self.router.as_mut().unwrap());
+            let p = st.net.plan_many(&world.graph, &mut nr, &[(from as i32, goal as i32)]).pop().flatten();
+            if !st.net.node.is_empty() { st.net.count(&p); }
+            p
+        } else { None };
+        let (path, stop, station): (Vec<i32>, i32, i32) = match plan {
+            Some(p) => (p.edges.clone(), p.stop_index as i32 + 2, p.station as i32),
+            None => {
+                let p = if from == goal { Some(Vec::new()) } else { self.router.as_mut().unwrap().route(from, goal) };
+                match p { Some(v) => (v.into_iter().map(|x| x as i32).collect(), -1, -1),
+                    None => { self.counters.reroute_failed += 1; let d = self.missed_diag.entry(r.slot).or_insert([0.0; 4]); d[2] += 1.0; return; } }
+            }
+        };
+        let mut edges = Vec::with_capacity(path.len() + 2); edges.push(r.prefix as i32); edges.push(r.edge as i32); edges.extend_from_slice(&path);
+        let g = &self.world.graph; let mut total = 0.0; for &e in &edges { total += g.length[e as usize]; }
+        let words = self.pack_one(&edges);
+        let mut block = Vec::with_capacity(words.len() + 2); block.push(stop as u32); block.push(f32bits(total)); block.extend_from_slice(&words);
+        let off = self.append_route(&block) + 2;
+        self.op(15, r.slot, off as u32, edges.len() as u32);
+        self.slot_route[2 * r.slot as usize] = off as u32; self.slot_route[2 * r.slot as usize + 1] = edges.len() as u32;
+        self.slot_station[r.slot as usize] = station;
+        if stop < 0 { self.refuel_trip.remove(&r.slot); }
+        self.counters.reroutes += 1; self.counters.giveup_refuel += 1;
+        if std::env::var("BAYENV_GIVEUP_LOG").is_ok() { eprintln!("GIVEUP_REFUEL t={:.0} slot={} edge={} took={} stop={} off={} len={}", self.time, r.slot, r.prefix, r.edge, stop, off, edges.len()); }
+        let d = self.missed_diag.entry(r.slot).or_insert([0.0; 4]); d[1] += 1.0;
+        self.event("reroute", r.slot as i64, 0.0, 0.0);
     }
     /// `_enterStation`: the car reached its station stop: FIFO pump queue (no stations / no plan: pumped at once).
     pub(super) fn enter_station(&mut self, slot: u32) {
