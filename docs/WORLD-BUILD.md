@@ -2,7 +2,7 @@
 
 Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Everything under `data/`
 derived from OSM (roads, controls, crosswalks, crossings, water, junctions, lane lines) is a Derivative Database under
-the ODbL. Elevation: U.S. Geological Survey, 3D Elevation Program (public domain), see the elevation section of the README.
+the ODbL. Elevation: U.S. Geological Survey, 3D Elevation Program (public domain), see `docs/ELEVATION.md`.
 
 ## What is committed and what is built
 
@@ -51,7 +51,7 @@ Steps in the original order:
 4. `python3 -I tools/build_stations.py --out-dir data/osm/flat` (synthetic stations, seed 7; adds `stations` to roads.meta.json)
 5. `python3 -I tools/build_controls.py --data data/osm/flat <controls-signals> <controls-signs> -- <same road inputs>`
 6. `python3 -I tools/build_crosswalks.py data/osm/raw/crossings.json data`
-7. elevation (README, `npm run build:elevation`): `build_heights` (flat → terrain roads in `data/`), `patch_points`
+7. elevation (`docs/ELEVATION.md`, `npm run build:elevation`): `build_heights` (flat → terrain roads in `data/`), `patch_points`
    (controls + stations y)
 8. `python3 -I tools/build_crossings.py data`
 9. `npm run build:controls` (`tools/controls/build.mjs`): `tools/controls/merge.py` merges the authoritative

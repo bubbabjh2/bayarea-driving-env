@@ -23,7 +23,7 @@ local edge `k` is record `main.edgeCount + k`.
 |---|---|---|
 | 0 | 0-3 | pavement surface code |
 | 0 | 4 | 1 = from the OSM `surface` tag, 0 = default |
-| 0 | 5 | 1 = the edge's way is not in the raw snapshot (the flat road snapshot came from a different Overpass mirror, README "Rebuilding the world"), so the default was used |
+| 0 | 5 | 1 = the edge's way is not in the raw snapshot (the flat road snapshot came from a different Overpass mirror, `docs/DATA.md` "Rebuilding the world"), so the default was used |
 | 1 | 0-3 | ground code right of the edge (driver's right) |
 | 1 | 4-7 | ground code left of the edge (one-way: the median side; two-way: beyond the opposing lanes) |
 
@@ -115,7 +115,7 @@ and its side's ground code once it is past it. The paved width is:
 Inside a junction box (on a connector, or before `sExit + 1` / past `sStop` of an edge) everything is pavement.
 The factors are averaged over the two sides, so a car with its right wheels on the verge has half-grass friction.
 Both axles use the same factors. `vs.surfR` / `vs.surfL` record the codes of the last step.
-The road-edge barriers (README "API") still stop a car about 1 m (surface streets) or 3 m (freeways) past the
+The road-edge barriers (`docs/API.md`) still stop a car about 1 m (surface streets) or 3 m (freeways) past the
 lanes, so the ground class acts in that strip and wherever the barriers are off (`trafficMode: 'empty'`).
 
 On dry asphalt every factor is exactly 1 (`sk` 0.8), so the physics there is bit-identical to the single-mu model.
