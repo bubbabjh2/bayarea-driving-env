@@ -75,7 +75,7 @@ fn population_matches_js() {
             let g = scenario_population(&world, &scn, &ScenarioOpts { seed: Some(seed), ..Default::default() }).unwrap();
             (g.pop, t.elapsed().as_secs_f64() * 1e3, None)
         } else {
-            let mut cfg = if wname == "synthetic" { PopConfig::env_synthetic(0, seed) } else { PopConfig::env(0, seed) };
+            let mut cfg = if wname == "synthetic" { PopConfig::env_synthetic(0, seed) } else { PopConfig::env(0, seed) }.js();
             cfg.apply_json(&opts);
             if js.n != cfg.n { cfg.n = js.n; }
             let t = Instant::now();

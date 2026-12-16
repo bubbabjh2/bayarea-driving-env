@@ -10,7 +10,8 @@ pub static WALK_CYCLES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 static WALK_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Sim {
-    pub(crate) fn index_connectors(&mut self) {
+    /// Rebuild the per-connector car lists (every step; pub for tests that place cars by hand).
+    pub fn index_connectors(&mut self) {
         let g = self.gw();
         let j = g.j.as_ref().unwrap();
         if self.conn_cars.len() > 50000 { self.conn_cars.clear(); } else { self.conn_cars.reset_lists(); }
@@ -61,7 +62,7 @@ impl Sim {
     }
 
     /// _conflicts(m) without filling the cache (cache hit, else computed): for read-only (parallel) perception.
-    pub(crate) fn conflicts_ro(&self, m: usize) -> &'static [Conflict] {
+    pub fn conflicts_ro(&self, m: usize) -> &'static [Conflict] {
         let g = self.gw();
         g.conf_ext[m].get_or_init(|| self.compute_conflicts(m).into_boxed_slice())
     }

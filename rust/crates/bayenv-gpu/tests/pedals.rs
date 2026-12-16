@@ -11,7 +11,7 @@ fn world() -> Option<Arc<bayenv_world::World>> {
     match bayenv_world::World::load(Path::new("../../../data")) { Ok(w) => Some(Arc::new(w)), Err(e) => { bayenv_world::oracle::skip("pedals", &format!("world: {e}")); None } }
 }
 fn sim(w: &Arc<bayenv_world::World>, js: bool) -> Option<bayenv_gpu::sim::GpuSim> {
-    let mut o = GpuOptions { capacity: 1024, obs: ObsMode::None, ..Default::default() };
+    let mut o = GpuOptions { capacity: 1024, obs: ObsMode::None, fast_reaction: false, ..Default::default() };   // fast_reaction off: measured / sampled with the trait pedal delay
     if js { o = o.js_model(); }
     o.features.collisions = false; o.features.accidents = false; o.features.fuel = false;
     let mut s = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("pedals: no GPU ({e}): not run"); return None } };

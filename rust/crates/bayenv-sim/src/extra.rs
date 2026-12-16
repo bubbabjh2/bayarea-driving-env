@@ -141,6 +141,8 @@ impl Sim {
                     o.ctl_inside = cc.cluster_of[cc.ap_control[prev_a as usize] as usize]; o.ctl_inside_t = r32(self.time);
                 }
             }
+            // control_past_stop (DECISIONS.md 57): inside the intersection while still in a box or slow; 15 s once moving on
+            if self.opts.control_past_stop && o.ctl_inside >= 0 && (vs.conn[i] >= 0 || vs.speed[i] < 2.0) { o.ctl_inside_t = r32(self.time); }
             if o.ctl_inside >= 0 && self.time - f(o.ctl_inside_t) > 15.0 { o.ctl_inside = -1; }
             o.ctl_approach = a;
             if a < 0 { o.ctl_type = -1; o.ctl_dist = 1e9; return o; }
@@ -479,6 +481,38 @@ impl Sim {
     }
 
     // ---------------------------------------------------------------- stuck labelling
+    /// Diagnostics (read-only, no effect on the sim): why a stopped car waits, following what each car waits for
+    /// (its leader; a junction conflict / yield blocker, as `break_deadlocks` does) to the head of its queue:
+    /// "wreck" (a crash scene's wreck or its lane block), "stranded", "deadlock" (the chain loops back: mutual
+    /// blocking, mostly in junction boxes; "wreck-downstream": the wreck is on another edge), "junction" (the head waits for a junction conflict / yield), "lane-end",
+    /// "control" (signal / stop / give-way line), "moving" (the head is a slow-moving car), "queue" (other).
+    pub fn jam_class(&self, i: usize) -> &'static str {
+        let vs = &self.vs;
+        let waits = |k: usize| -> i32 {
+            let l = vs.leader[k];
+            if l >= 0 { return l; }
+            if l == -3 { if let Some(&j) = self.conflict_with.get(&k) { return j as i32; } }
+            match &self.yield_by { Some(yb) if yb.len() > k && yb[k] >= 0 => yb[k], _ => -1 }
+        };
+        let mut seen: HashSet<usize> = HashSet::default();
+        let mut k = i;
+        for _ in 0..400 {
+            let w = waits(k);
+            if w < 0 { break; }
+            let w = w as usize;
+            if vs.state[w] == STATE_CRASHED { return if vs.flags[w] & FLAG_STRANDED != 0 { "stranded" } else if vs.edge[w] == vs.edge[i] { "wreck" } else { "wreck-downstream" }; }
+            if vs.state[w] != STATE_DRIVING { break; }
+            if w == i || seen.contains(&w) { return "deadlock"; }
+            if vs.speed[w] > 1.0 && vs.leader[k] == w as i32 && vs.gap[k] > 8.0 { return "moving"; }
+            seen.insert(k); k = w;
+        }
+        let l = vs.leader[k];
+        if l == -2 { return "lane-end"; }
+        if l == -3 || self.yield_by.as_ref().map_or(false, |y| y.len() > k && y[k] >= 0) || vs.conn[k] >= 0 { return "junction"; }
+        if vs.ctl_type[k] >= 0 && vs.ctl_dist[k] < 30.0 { return "control"; }
+        "queue"
+    }
+
     pub(crate) fn stuck_cause(&mut self, i: usize) -> &'static str {
         let g = self.gw();
         let vs = &self.vs;

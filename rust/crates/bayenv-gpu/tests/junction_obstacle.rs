@@ -63,8 +63,13 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
     let w = match bayenv_world::World::load(Path::new(&data)) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("junction_obstacle", &format!("world: {e}")); return } };
     let start = 7.0 * 3600.0; let dt = 0.05;
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
-    let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0;
+    let pop = Arc::new(bayenv_sim::population_gen::generate_population(&sw, &bayenv_sim::population_gen::PopConfig::env(N, 777.0).js(), None).unwrap().pop);
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0; opts.fast_reaction = false; opts.depart_reroute = false;
+    // the wreck-flow / junction-flow models (DECISIONS.md 51-56) off on both backends: this test is about junction perception
+    // as entry 45 built it (tests/wreck_flow.rs compares junction_priority) (its driver
+    // never leaves a closed lane, and the breaker's creep state, CPU creep_until / GPU ctl 33..35, is not transplanted);
+    // tests/wreck_flow.rs compares the wreck flow
+    opts.deadlock_break = 0.0; opts.wreck_lane_core = false; opts.wreck_side_pass = false; opts.scene_lane_end = false; opts.single_lane_squeeze = false; opts.deadlock_policy = false; opts.gradual_tow = false; opts.skip_stale_departures = false; opts.junction_priority = false; opts.junction_priority_inputs = false; opts.control_past_stop = false;
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(start), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw.clone(), pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let mut enc = bayenv_sim::obs_v2::V2Encoder::new(&sw);
@@ -77,10 +82,10 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
     let cap = 4096;
     let mut gpus = Vec::new();
     for (on, wp, bs, le, lb) in [(true, true, true, true, true), (false, true, true, true, true), (true, false, true, true, true), (true, true, false, true, true), (true, true, true, false, true), (true, true, true, true, false), (true, true, true, true, true), (true, true, true, true, true)] {
-        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
-        o.features.accidents = false; o.junction_obstacle = on; o.waits_prev_step = wp; o.box_standstill = bs; o.lane_end_into = le; o.sense_list_behind = lb; if gpus.len() == 6 { o.guide_odometer = false; } if gpus.len() == 7 { o.guide_stop_spawn = false; }
+        let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, fast_reaction: false, depart_reroute: false, ..Default::default() };
+        o.features.accidents = false; o.deadlock_break = 0; o.wreck_lane_core = false; o.wreck_side_pass = false; o.scene_lane_end = false; o.single_lane_squeeze = false; o.deadlock_policy = false; o.gradual_tow = false; o.skip_stale_departures = false; o.junction_priority = false; o.junction_priority_inputs = false; o.control_past_stop = false; o.junction_obstacle = on; o.waits_prev_step = wp; o.box_standstill = bs; o.lane_end_into = le; o.sense_list_behind = lb; if gpus.len() == 6 { o.guide_odometer = false; } if gpus.len() == 7 { o.guide_stop_spawn = false; }
         let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("junction_obstacle: no GPU ({e}): not run"); return } };
-        gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
+        gpu.set_population(Arc::new(GpuPopulation::generate_with(&w, &bayenv_sim::population_gen::PopConfig { n: N, seed: 777.0, return_trips: true, ..Default::default() }.js()).unwrap()), true);
         gpus.push(gpu);
     }
     let mut res = vec![(0usize, 0usize, 0usize); 8]; let mut extra = [0usize; 8]; let mut follows = [0usize; 8]; let mut box_below = [0usize; 8];
@@ -95,6 +100,11 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
                 let Some(t) = t.as_ref() else { continue }; if i >= fl.len() || cpu.sim.vs.state[i] != 1 || t.key.2 != cpu.sim.vs.spawn_time[i].to_bits() { continue; }
                 if t.guide.maneuvers.iter().any(|m| m.stop && !m.done) { fl[i] = (fl[i] as u32 | bayenv_gpu::layout::flag::GUIDE_STOP) as f64; } } }
             Some(sn) } else { None };
+        // the CPU's active scenes (scene_lane_end: a closed lane is a lane end; DECISIONS.md 51)
+        let scenes: Vec<bayenv_gpu::sim::SceneImport> = if snap.is_some() { cpu.sim.active.iter().map(|&q| &cpu.sim.crashes[q]).filter(|r| r.edge >= 0).map(|r| bayenv_gpu::sim::SceneImport {
+            time: r.time, vehicles: r.vehicles.iter().map(|&v| v as u32).collect(), lane_mask: r.lane_mask as u32, edge: r.edge as u32, s: r.s, x: r.x, y: r.y, z: r.z,
+            block_end: r.block_end, clear_end: r.clear_end, squeeze_at: r.squeeze_at, squeeze: r.squeeze,
+            response: match r.response { bayenv_sim::sim::Response::Active => 0, bayenv_sim::sim::Response::Shoulder => 1, _ => 2 }, is_crash: r.is_crash }).collect() } else { Vec::new() };
         cpu.act_rows(&rows, 0); enc.record_actions(&cpu.sim); cpu.sim.step(); let _ = cpu.take_records();
         for x in cpu.sim.actions.iter_mut() { *x = None; }
         encode(&mut cpu, &mut enc, &mut cobs);
@@ -102,6 +112,7 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
         assert!(cpu.sim.vs.high <= cap);
         for (gk, gpu) in gpus.iter_mut().enumerate() {
             gpu.import_snapshot(&snap).unwrap();
+            gpu.import_scenes(&scenes);
             let mut ga = vec![0f32; cap * 3]; ga[..rows.len()].copy_from_slice(&rows); for i in rows.len() / 3..cap { ga[3 * i + 2] = 0.3; }
             gpu.set_actions(&ga, 0); gpu.run_steps(1);
             let mut gobs = vec![0f32; cap * W]; gpu.read_obs_into(&mut gobs);
@@ -124,7 +135,12 @@ fn junction_obstacle_in_own_ahead_slot_matches_cpu() {
                 if vs.state[i] != 1 || st.u(i, 7) != 1 { continue; }
                 if !(st.u(i, 0) as i32 == vs.edge[i] && (st.f(i, 1) - vs.s[i]).abs() < 0.01 && (st.f(i, 2) - vs.speed[i]).abs() < 0.01) { continue; }
                 let (c, g) = (&cobs[i * W..(i + 1) * W], &gobs[i * W..(i + 1) * W]);
-                if g[8] < c[8] - 5e-3 { extra[gk] += 1; }
+                // the snapshot boundary, not compared: a GPU leader that is a car spawned in this step (the spawn queue is not
+                // transplanted), or one the CPU released in it (a wreck cleared / hauled away at its squeeze: the GPU host has
+                // no scene record of the transplanted wreck, so it stays)
+                let gl = st.u(i, 20) as i32;
+                let released = gl >= 0 && (gl as usize) < cap && (fresh(gl as usize, st.f(gl as usize, 18)) || gl as usize >= vs.high || vs.state[gl as usize] == 0);
+                if g[8] < c[8] - 5e-3 && !released { extra[gk] += 1; }
                 // lane_end_into: the lane-end obstacle (leader -2) at the CPU's distance
                 if vs.leader[i] == -2 { lane_end[gk] += 1; if st.u(i, 20) as i32 != -2 || (st.f(i, 21) - vs.gap[i]).abs() > 0.05 { lane_end_mis[gk] += 1; } }
                 // sense_list_behind: own-behind gap (input 10)

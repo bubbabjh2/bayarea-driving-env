@@ -166,7 +166,11 @@ pub struct Lead2Obs { pub gap: f64, pub rel: f64, pub stopped: bool }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OncomingObs { pub gap: f64, pub closing: f64 }
 #[derive(Clone, Copy, Debug, Default)]
-pub struct JunctionObs { pub mouth_distance: f64, pub in_box: bool, pub distance: f64, pub time_to_conflict: f64, pub stopped: bool }
+pub struct JunctionObs { pub mouth_distance: f64, pub in_box: bool, pub distance: f64, pub time_to_conflict: f64, pub stopped: bool,
+    /// the conflict as an obstacle (the junction-obstacle injection into the own-ahead slot; the deadlock breaker's wait
+    /// partner): as distance / time_to_conflict / stopped, without the stopped cars that wait for me when
+    /// SimOpts::junction_priority (DECISIONS.md 55); `ob_partner` = that car (-1 none)
+    pub ob_distance: f64, pub ob_ttc: f64, pub ob_stopped: bool, pub ob_partner: i32 }
 
 /// env.observe() obs for one slot (JS numbers are f64, the Float32Array `neighbors` is f32). `vehicle_type`
 /// is the VEHICLE_PARAMS index (JS: its name, VEHICLE_TYPE_NAMES); `action_mode_position` is JS actionMode
@@ -303,6 +307,11 @@ pub fn fill_neighbors(sim: &Sim, i: usize, e: usize, out: &mut [f32; 12]) {
         let (p0, p1) = lanes.neighbors_at(vs, e as i32, l, s, i as i32);
         if p0 >= 0 { let p = p0 as usize; out[o] = jm::max(0.0, f(vs.s[p]) - s - half - 0.5 * f(vs.length[p])) as f32; out[o + 1] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; }
         if p1 >= 0 { let p = p1 as usize; out[o + 2] = jm::max(0.0, s - f(vs.s[p]) - half - 0.5 * f(vs.length[p])) as f32; out[o + 3] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; }
+        // side_lookahead (DECISIONS.md 53): past the own edge's end (ahead) / start (behind)
+        if sim.opts.side_lookahead {
+            if p0 < 0 { if let Some((gg, p)) = sim.side_ahead_next(i, e, l) { out[o] = gg as f32; out[o + 1] = ((if vs.state[p] == STATE_DRIVING { f(vs.speed[p]) } else { 0.0 }) - v) as f32; } }
+            if p1 < 0 { if let Some((gg, p)) = sim.side_behind_prev(i, e, l) { out[o + 2] = gg as f32; out[o + 3] = (f(vs.speed[p]) - v) as f32; } }
+        }
     };
     side(lane + 1, 4);
     side(lane - 1, 8);
@@ -330,6 +339,7 @@ pub fn junction_obs(sim: &Sim, i: usize, out: &mut JunctionObs) {
     let g = sim.gw();
     let e = sim.vs.edge[i] as usize;
     out.mouth_distance = INF; out.in_box = sim.vs.conn[i] >= 0; out.distance = INF; out.time_to_conflict = INF; out.stopped = false;
+    out.ob_distance = INF; out.ob_ttc = INF; out.ob_stopped = false; out.ob_partner = -1;
     let Some(jj) = g.j.as_ref() else { return };
     let mut m = sim.vs.conn[i];
     if m < 0 {
@@ -349,13 +359,32 @@ pub fn junction_obs(sim: &Sim, i: usize, out: &mut JunctionObs) {
             let dj = c.s_other - (f(vs.s[j]) - jj.m_f[4 * c.other as usize]);
             if dj < -f(vs.hl[j]) - f(vs.hw[i]) - 0.5 { continue; }
             let on_it = jm::abs(dj) < f(vs.hl[j]) + f(vs.hw[i]) + 0.5;
-            if di < out.distance {
-                out.distance = jm::max(0.0, di);
-                out.time_to_conflict = if on_it { 0.0 } else { dj / jm::max(0.1, f(vs.speed[j])) };
-                out.stopped = vs.state[j] != STATE_DRIVING || vs.speed[j] < 0.5;
+            let ttc = if on_it { 0.0 } else { dj / jm::max(0.1, f(vs.speed[j])) };
+            let stopped = vs.state[j] != STATE_DRIVING || vs.speed[j] < 0.5;
+            let mut waits = sim.opts.junction_priority && junction_yields_to_me(vs, i, j, di, dj, on_it);
+            // deadlock_inputs: the stopped partner the breaker has me creep past waits for me (GPU MF_DL_IN)
+            if sim.opts.junction_priority && sim.opts.deadlock_inputs && !waits && vs.state[j] == STATE_DRIVING && vs.speed[j] < 0.5 && sim.opts.deadlock_break > 0.0
+                && sim.creep_until.len() > i && sim.creep_until[i] > sim.time && sim.creep_ignore[i] == j as i32 { waits = true; }
+            // junction_priority_inputs: inputs 65..67 leave it out too (the policies stop on them directly)
+            if di < out.distance && !(waits && sim.opts.junction_priority_inputs) { out.distance = jm::max(0.0, di); out.time_to_conflict = ttc; out.stopped = stopped; }
+            if di < out.ob_distance && !waits {
+                out.ob_distance = jm::max(0.0, di); out.ob_ttc = ttc; out.ob_stopped = stopped; out.ob_partner = j as i32;
             }
         }
     }
+}
+
+/// SimOpts::junction_priority (DECISIONS.md 55): conflicting car j, stopped, waits for me (slot i) at our conflict
+/// point, so it is not my obstacle (inputs 65..67 still show it, truthfully): I am nearer the point than j's front by more than 0.5 m, or as near and the lower
+/// slot; when j is on the point itself only if I am on it too (my front past it) and the lower slot. `di` = my front's
+/// distance to the point, `dj` = the point's distance from j's centre. The JS: every stopped conflicting car is an
+/// obstacle, so two cars waiting for each other in a box both saw a stopped obstacle at 0 m for ever.
+pub fn junction_yields_to_me(vs: &crate::vehicle::VehicleStore, i: usize, j: usize, di: f64, dj: f64, on_it: bool) -> bool {
+    if vs.state[j] != STATE_DRIVING || vs.speed[j] >= 0.5 { return false; }   // a moving car or a wreck stays an obstacle
+    let mine = jm::max(0.0, di);
+    if on_it { return di <= 0.0 && i < j; }
+    let theirs = jm::max(0.0, dj - f(vs.hl[j]));
+    mine + 0.5 < theirs || (jm::abs(mine - theirs) <= 0.5 && i < j)
 }
 
 // ---------------------------------------------------------------- gradeObs.js

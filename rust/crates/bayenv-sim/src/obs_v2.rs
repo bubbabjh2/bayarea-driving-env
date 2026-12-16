@@ -546,7 +546,14 @@ impl V2Encoder {
     /// encode_batch_teacher with rows of `width` floats: OBS2 (the v2 vector) or obs::OBS3 (input version 3, the v2
     /// vector in 0..69 then crate::obs_v3::v3_tail; see obs_v3.rs).
     pub(crate) fn encode_rows(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32], width: usize, near: Option<&mut [Near]>, teacher: Option<&mut [TeacherObs]>) {
-        assert!(width == OBS2 || width == crate::obs::OBS3);
+        self.encode_rows_x(sim, slots, out, width, near, teacher, None)
+    }
+    /// encode_rows with rows wider than obs::OBS3 (input version 4, obs_v4.rs): `extra(sim, slot, row)` writes the rest
+    /// of each row after the v3 part, in the same (parallel) job.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_rows_x(&mut self, sim: &mut Sim, slots: &[usize], out: &mut [f32], width: usize, near: Option<&mut [Near]>, teacher: Option<&mut [TeacherObs]>,
+        extra: Option<&(dyn Fn(&Sim, usize, &mut [f32]) + Sync)>) {
+        assert!(width == OBS2 || width == crate::obs::OBS3 || (width > crate::obs::OBS3 && extra.is_some()));
         assert!(out.len() >= slots.len() * width);
         let mut scratch: Vec<Near> = Vec::new();
         let (near, want): (&mut [Near], bool) = match near {
@@ -571,6 +578,7 @@ impl V2Encoder {
             observe_one_ro(me, i, &mut o, None);
             encode_core(st, me, i, &o, row, if want { Some(nr) } else { None }, if want_t { Some(tr) } else { None });
             if width != OBS2 { crate::obs_v3::v3_tail(st, nav, me, i, &o, row); }
+            if let Some(x) = extra { x(me, i, row); }
             o.yield_write
         };
         let writes: Vec<Option<i32>> = if me.opts.parallel && slots.len() >= 128 {
@@ -719,8 +727,11 @@ fn encode_core(st: &mut TripState, sim: &Sim, i: usize, o: &Obs, out: &mut [f32]
         inp[LANE_END_OFFSET + 1] = if own_end < f64::INFINITY { own_side as f32 } else { 0.0 };
         let (mut junc_gap, mut left_gap, mut right_gap) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
         if jd {
-            let my_t = (jn.distance + length) / jm::max(v, 1.0);
-            if jn.stopped || jn.time_to_conflict < my_t + 2.0 { junc_gap = jm::max(0.0, jn.distance - 2.0); put(inp, 0, junc_gap); }
+            // the obstacle view (junction_priority: without the stopped cars that wait for me; else = the inputs' conflict)
+            if jn.ob_distance < f64::INFINITY {
+                let my_t = (jn.ob_distance + length) / jm::max(v, 1.0);
+                if jn.ob_stopped || jn.ob_ttc < my_t + 2.0 { junc_gap = jm::max(0.0, jn.ob_distance - 2.0); put(inp, 0, junc_gap); }
+            }
         }
         if left_exists && left_end < f64::INFINITY { left_gap = jm::max(0.0, left_end - half); put(inp, 2, left_gap); }
         if right_exists && right_end < f64::INFINITY { right_gap = jm::max(0.0, right_end - half); put(inp, 4, right_gap); }

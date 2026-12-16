@@ -154,6 +154,61 @@ impl StationNetwork {
     }
 }
 
+impl StationNetwork {
+    /// prototype BAYENV_FUELRANGE (capacity-2026-11-29): plan_many with the car's range (m along the road, from its fuel
+    /// and the planner's litres/km x plan_factor; INFINITY = no limit). Candidates = the max_candidates stations nearest
+    /// the direct route plus the max_candidates nearest the start node; the fastest via-route among those whose first
+    /// leg is within range, else the one with the shortest first leg.
+    pub fn plan_many_range<G: PlanGraph + Sync + ?Sized>(&self, g: &G, router: &mut dyn Router, ods: &[(i32, i32)], ranges: &[f64]) -> Vec<Option<Plan>> {
+        if self.node.is_empty() { return ods.iter().map(|_| None).collect(); }
+        let directs = router.route_batch(ods, None, None);
+        let mut cand: Vec<(usize, Vec<usize>, f64)> = Vec::new();
+        for (k, d) in directs.into_iter().enumerate() {
+            let Some(direct) = to_result(g, d) else { continue };
+            let (from, goal) = ods[k];
+            let stride = 1usize.max((direct.nodes.len() as f64 / 400.0).floor() as usize);
+            let (fx, fz) = (g.node_x(from as usize), g.node_z(from as usize));
+            let mut by_route: Vec<(usize, f64)> = Vec::new(); let mut by_start: Vec<(usize, f64)> = Vec::new();
+            for s in 0..self.node.len() {
+                if self.node[s] == from || self.node[s] == goal { continue; }
+                let mut best = f64::INFINITY; let mut i = 0;
+                while i < direct.nodes.len() { let n = direct.nodes[i] as usize; let dx = g.node_x(n) - self.x[s]; let dz = g.node_z(n) - self.z[s]; let d2 = dx * dx + dz * dz; if d2 < best { best = d2; } i += stride; }
+                by_route.push((s, best));
+                by_start.push((s, (fx - self.x[s]).powi(2) + (fz - self.z[s]).powi(2)));
+            }
+            by_route.sort_by(|a, b| jm::cmp_of(a.1 - b.1)); by_start.sort_by(|a, b| jm::cmp_of(a.1 - b.1));
+            let mut cs: Vec<usize> = by_route.iter().take(self.cfg.max_candidates).map(|c| c.0).collect();
+            if ranges[k].is_finite() { for c in by_start.iter().take(self.cfg.max_candidates) { if !cs.contains(&c.0) { cs.push(c.0); } } }
+            cand.push((k, cs, direct.time));
+        }
+        let mut qs: Vec<(i32, i32)> = Vec::new();
+        for (k, cs, _) in &cand { let (from, goal) = ods[*k]; for &s in cs { qs.push((from, self.node[s])); qs.push((self.node[s], goal)); } }
+        let legs = router.route_batch(&qs, None, None);
+        let mut out: Vec<Option<Plan>> = ods.iter().map(|_| None).collect();
+        let mut q = 0usize;
+        for (k, cs, direct_time) in cand {
+            let mut best: Option<(RouteRes, usize)> = None; let mut short: Option<(RouteRes, usize, f64)> = None;
+            for &s in &cs {
+                let (l1, l2) = (&legs[q], &legs[q + 1]); q += 2;
+                let Some(a) = l1 else { continue };
+                let Some(b) = l2 else { continue };
+                let leg1: f64 = a.iter().map(|&e| g.edge_length(e as usize)).sum();
+                let mut all = a.clone(); all.extend_from_slice(b);
+                let Some(r) = to_result(g, Some(all)) else { continue };
+                if leg1 <= ranges[k] { if best.as_ref().is_none_or(|(br, _)| r.time < br.time) { best = Some((r, s)); } }
+                else if short.as_ref().is_none_or(|(_, _, l)| leg1 < *l) { short = Some((r, s, leg1)); }
+            }
+            let pick = best.or(short.map(|(r, s, _)| (r, s)));
+            if let Some((route, st)) = pick {
+                if let Some(si) = route.edges.iter().position(|&e| g.edge_to(e as usize) == self.node[st]) {
+                    out[k] = Some(Plan { detour_time: route.time - direct_time, edges: route.edges, station: st, stop_index: si });
+                }
+            }
+        }
+        out
+    }
+}
+
 /// RouteStore offsets: [0, baseLen) population pack, dynamic routes bump-allocated after it, compacted on overflow.
 pub struct RouteStore { pub base_len: usize, pub flat_len: usize, pub used: usize, pub pop_offset: Vec<u32>, pub compactions: u64 }
 

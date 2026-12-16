@@ -58,11 +58,19 @@ pub fn to_exponential(x: f64, p: usize) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObsMode { V2, V3, None }
+pub enum ObsMode { V2, V3, V4, V5, None }
 impl ObsMode {
-    pub fn size(self) -> usize { match self { ObsMode::V3 => OBS3, _ => 70 } }
+    pub fn size(self) -> usize { match self { ObsMode::V3 => OBS3, ObsMode::V4 => OBS4, ObsMode::V5 => OBS5, _ => 70 } }
+    /// v3 or v4: the 358-float v3 row is written (sense.wgsl senseV3 + perceive.wgsl); v4 appends its block
+    /// (kernels/perceive4.wgsl, bayenv-sim obs_v4.rs)
+    pub fn v3_rows(self) -> bool { matches!(self, ObsMode::V3 | ObsMode::V4 | ObsMode::V5) }
+    /// v4 or v5: the v4 block is written (kernels/perceive4.wgsl); v5 appends the lane-guidance block (perceive4.wgsl
+    /// laneGuideBlock, bayenv-sim lane_guide.rs)
+    pub fn v4_rows(self) -> bool { matches!(self, ObsMode::V4 | ObsMode::V5) }
 }
 pub const OBS3: usize = 358;
+pub const OBS4: usize = bayenv_sim::obs_v4::OBS4;
+pub const OBS5: usize = bayenv_sim::lane_guide::OBS5;
 pub const NB_OFF3: usize = 102;
 
 /// The define list in JS insertion order.
@@ -86,10 +94,10 @@ pub fn defines(obs: ObsMode, cap: usize) -> Vec<(&'static str, String)> {
         ("PT_RHOF", arr7(&|t| if t.diesel { FUEL_DENSITY_DIESEL } else { FUEL_DENSITY_GASOLINE })),
         ("SF_PK", sf(&pk)), ("SF_SK", sf(&sk)), ("SF_CRR", sf(&crr)), ("PAVED_SH_FW", to_exponential(PAVED_SHOULDER_FREEWAY, 7)),
         ("PT_DRIVE", format!("array<u32, 4>({})", (0..4).map(|k| format!("{}u", p[k].drive)).collect::<Vec<_>>().join(", "))),
-        ("V3", format!("{}u", if obs == ObsMode::V3 { 1 } else { 0 })), ("LH_W", format!("{}u", crate::layout::LH_W)),
-        ("LH_OFF", format!("{}u", if obs == ObsMode::V3 { cap * insz } else { 0 })),
+        ("V3", format!("{}u", if obs.v3_rows() { 1 } else { 0 })), ("LH_W", format!("{}u", crate::layout::LH_W)),
+        ("LH_OFF", format!("{}u", if obs.v3_rows() { cap * insz } else { 0 })),
     ];
-    if obs == ObsMode::V3 { d.push(("NB_OFF3", format!("{NB_OFF3}u"))); }
+    if obs.v3_rows() { d.push(("NB_OFF3", format!("{NB_OFF3}u"))); }
     d
 }
 pub fn prefix(obs: ObsMode, cap: usize) -> String {

@@ -12,7 +12,7 @@ type Run = (f64, f64, f64, bool);
 
 fn cpu_run(sw: &Arc<bayenv_sim::world::World>, rollback: bool, s0: f64, gas: f64, brake: f64, secs: f64) -> Run {
     use bayenv_sim::{sim::*, vehicle::*};
-    let opts = SimOpts { dt: 0.05, start_time: 7.0 * 3600.0, fuel: false, hill_rollback: rollback, traffic_mode: TrafficMode::Empty, ..SimOpts::default() };
+    let opts = SimOpts { dt: 0.05, start_time: 7.0 * 3600.0, fuel: false, hill_rollback: rollback, traffic_mode: TrafficMode::Empty, fast_reaction: false, ..SimOpts::default() };
     let mut sim = Sim::new(sw.clone(), Arc::new(bayenv_sim::population::Population::default()), opts, bayenv_sim::harness::router_for(sw));
     let (time, dt, step) = (sim.time, sim.dt, sim.step_count);
     let i = sim.vs.alloc(sw, AllocArgs { type_idx: 0, traits: DEFAULT_TRAITS, route: &[E as i32], commuter: -1, leg: 0, time, learner: false, dt, step, lane: 0 });
@@ -32,7 +32,7 @@ fn cpu_run(sw: &Arc<bayenv_sim::world::World>, rollback: bool, s0: f64, gas: f64
 }
 
 fn gpu_run(w: &Arc<bayenv_world::World>, rollback: bool, s0: f32, gas: f32, brake: f32, secs: f64) -> Option<Run> {
-    let mut o = GpuOptions { capacity: 1024, dt: 0.05, start_time: 7.0 * 3600.0, obs: ObsMode::None, hill_rollback: rollback, ..Default::default() };
+    let mut o = GpuOptions { capacity: 1024, dt: 0.05, start_time: 7.0 * 3600.0, obs: ObsMode::None, hill_rollback: rollback, fast_reaction: false, ..Default::default() };   // fast_reaction off: measured / sampled with the trait pedal delay
     o.features.empty = true; o.features.fuel = false; o.features.accidents = false;
     let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("hill: no GPU ({e}): not run"); return None } };
     bayenv_gpu::env::scatter(&mut gpu, 1, 4);

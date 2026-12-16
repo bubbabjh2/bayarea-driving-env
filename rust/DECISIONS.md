@@ -1177,3 +1177,496 @@ Each entry: date, decision, why, alternatives, numbers, and one line to say it o
   station's node (Guidance.build), the sim's stop index can be a different entry (2 cars, 0.07..0.14 %).
 - **Test:** `tests/junction_obstacle.rs` variant without the flag: maneuver rows 12 vs 11 with it (3,000 commuters
   rarely refuel in 30 min); the sweep is the measurement.
+
+## 52. Input version 4: a field of view, the queue at the next junction, and traffic far ahead (`ObsMode::V4`, obs_v4.rs `V4Encoder`)
+
+*(Numbered 52, not 51: another agent is adding entries on the wreck-flow branch at the same time. Renumber on merge if 51 stays free.)*
+
+- **Date:** 2026-11-22
+- **Problem:**
+  - Input version 3 shows a driver the 16 nearest cars (2 per 45° sector, 100 m). At 30,000–100,000 commuters,
+    car-car crashes start the gridlock, and 45 % of them are slow collisions inside junction boxes between movements
+    the sim knows conflict.
+  - In a queue, the cars on the approach behind and beside a driver fill its slots, and the car crossing the box ahead
+    is not in the list.
+  - The user: "It should have some kind of field of view and be able to vaguely sense the number of cars in front
+    of it… I can keep track of hundreds of cars in my head."
+  - Also: "looking in front of me I can see a bunch of cars and I know I need to slow down."
+- **Decision:** a new row of 1,886 floats. 0..357 is the v3 row unchanged, so a v3 net's weights carry over. Then
+  (rust/docs/obs-v4.md has the index table):
+  - **358..385, junction summary** of the next junction on my route: up to 4 conflicting approaches, ordered by
+    relative heading. Each has: cars within 60 m of its end (its box included); the nearest conflicting car's time to
+    the conflict point; whether one is already on a conflicting connector.
+  - **386..445, traffic ahead** along my route: lanes left / own / right; bins 0–50, 50–100, 100–200, 200–350,
+    350–500 m. Each bin has density, mean speed, slowest speed and coverage. These come from per-(edge, lane, 25 m)
+    integer aggregates built once per step and shared by every car: `traffic4.wgsl` atomics on the GPU,
+    `TrafficAgg` on the CPU, identical numbers. Lanes are counted from the left across edges, so a ramp lane added or
+    dropped on the right does not move me.
+  - **446..1885, bird's-eye grid**: 16 rows × 10 m (40 m behind to 120 m ahead) × 15 columns × 5 m (±37.5 m,
+    centred on my lane), rotated to my heading. Six channels: count (min(n / 3, 1)), mean relative forward and lateral
+    velocity, mean cos and sin of the heading difference, share stopped or crashed.
+    - Field of view: within 100° of my heading, or within 30 m (mirrors). No occlusion.
+    - **Same road surface:** my edge (any grade), or an edge within 150 m of road of mine whose graph distance is
+      ≤ 1.5 × the straight-line distance + 10 m, or else within 3 m of my road's height at its distance ahead.
+      Neighbourhoods are precomputed per edge: 0.1 s, 31 MB for the Bay Area.
+- **Alternatives:**
+  - raycast lidar: cannot count a queue, stops at the first car;
+  - attention over the K nearest, or a larger K: still nearest-first, with fragile top-K ties between backends;
+  - a finer grid: 2.5× the row for little gain;
+  - a fixed |dy| layer band: v3's 2.5 m misses the leader on a hill;
+  - occlusion: O(n²) per car.
+
+  The reasoning is in rust/docs/obs-v4.md.
+- **Found on the way:** the first grid had 16 columns of ±40 m, so a column boundary ran down my centre line. A car
+  straight ahead in my lane (left ≈ 0 ± 1 mm) fell into column 7 or 8 by f32 vs f64 rounding: 68 of 1,184 rows
+  differed in the 10,000-commuter sweep, the same boundary problem entry 50 fixed for the v3 sectors. With 15 columns
+  centred on me, it is gone.
+- **Tests:**
+  - `crates/bayenv-sim/tests/obs_v4_surface.rs` (CPU, real map):
+    - the Bay Bridge west span's other deck (edges 50874 over 50756, 3,510 point pairs, 14–19 m apart) is never seen,
+      and the same deck 100 m ahead is;
+    - overpasses: the other level is seen in 39 of 3,020 crossings (1.3 %), interchanges with short ramps;
+    - steep hills: 45,141 cars 60–110 m ahead and ≥ 6 m above or below are all seen (v3's rule: none);
+    - on-ramps: 1,494 merging cars, all seen.
+  - `crates/bayenv-gpu/tests/obs_v4_parity.rs`: the obs_v3_parity setup, 1,000 and 10,000 commuters.
+  - `examples/obs_sweep.rs … v4`: the CPU state imported into the GPU at density.
+
+  - Parity test result: every input within 1e-3 in all but 0–1 rows per index (10,000 commuters, step 200: 2,952 of
+    2,973 rows agree everywhere; the rest are v3 inputs 8 / 9 / 94..100, entry 42).
+  - Sweep result at 30,000 commuters, 10 min (2,584 rows; 3.1 occupied cells per row; 460 rows with a car on a
+    conflicting approach, 298 with one in the box): grid and junction blocks over 1e-3 in 1 row each. Traffic exact in
+    the 284 rows with no car spawned in the step within 550 m (the spawn queue is not imported).
+- **Cost:**
+  - GPU `perceive4` + `traffic4`: 0.73 ms per step at 10,000 cars and 8.85 ms at 100,000 (bench, scattered,
+    every car deciding every step). v3's perceive is 0.22 / 3.0 ms; the whole step goes 2.2 → 2.9 ms and
+    9.6 → 18.5 ms.
+  - CPU (14 threads): the v4 block adds 1.4–2.3 µs per car when sparse. The whole v4 row is 9 µs per car at
+    30,000-commuter density.
+  - The row is 7.5 KB, against 1.4 KB for v3.
+- **Training side** (private trainer, not changed here):
+  - `brain/src/net3.rs` calls its 363-float rows (v3 + heading preview + steer delay, `EXTRA4`) "obs v4". That is not
+    this row; rename one of them.
+  - `make_lane_w` picks `ObsMode::V3` for `w >= OBS3`. It needs `ObsMode::V4` for `w >= OBS4`.
+  - The net to add: a small CNN on the 6 × 16 × 15 grid: conv 3×3 6→16, conv 3×3 stride 2 16→32, conv 3×3
+    stride 2 32→32, flatten 512 → 64. The 88 junction and traffic floats go straight into the trunk, next to the
+    v3 trunk input (raw 102 + pooled bodies), with zero-initialised columns, so a widened v3 net starts out driving
+    exactly as before.
+  - The grid is already in [−1, 1]. Standardise it per channel, not per input.
+  - Read the rows as f16 (`ObsFmt::F16`): 754 MB per decision in f32 at 100,000 cars.
+- **On camera:** "It used to see sixteen cars. Now it sees the street: every car in a hundred and twenty metres, which
+  way they're going, how many are queued at the next light, and the brake lights half a kilometre down the freeway."
+## 51. Traffic flows past wrecks (`wreck_lane_core`, `wreck_side_pass`, `scene_lane_end`, `single_lane_squeeze`, `deadlock_policy`, default on)
+
+- **Date:** 2026-11-22
+- **Request:** "Wrecks shouldn't fully block traffic; if there's four lanes, maybe it cuts off two or three of them."
+  At 100k commuters the network gridlocked (about 12.5k crashes in 3 h, 95 % of the unfinished cars stopped > 5 min).
+- **Audit (CPU, 30k commuters, 07:00, first 10 min, `examples/wreck_flow.rs`):**
+  - Severity mix of 6,222 crash events: 4,450 minor (< 10 km/h), 1,260 moderate, 425 severe, 87 very severe.
+    A scene opens only when a car's own delta-v is >= 10 km/h (disabled), which forces severity >= moderate: minor
+    scrapes never block a lane. Mean block: moderate 14.3 min, severe 43 min, very severe 133 min (clearance kept).
+  - Lane mask (1,406 scenes, sampled 30 s after opening): 1-lane roads 97-100 % closed; 2-lane 11-17 % closed; on
+    3+ lanes a single wreck closed 2 lanes in 20-35 % of scenes (a car astride a line or spun across a lane: the JS
+    blocks every lane its footprint touches, `lane_lo..lane_hi`).
+  - The real problem was flow past the wreck: 0.13 cars / min per partial block. Cars in the closed lane stopped
+    dead at the wreck (nothing told them the lane was closed), and cars in the next lane stopped behind any wreck whose
+    footprint touched their lane. Of the 884 cars stopped > 5 min, 597 waited behind a wreck.
+  - `deadlock_break` never acted on policy cars: the CPU `break_deadlocks` skips FLAG_BRAIN, the GPU jdlFind / jdlApply
+    skip F_POLICY (both: "built-in drivers only", sim.js), and every external / policy car has the flag.
+- **Fixes (each a flag, default on; `SimOpts::js()` / `GpuOptions::js_model()` off):**
+  - `wreck_lane_core`: a wreck blocks a lane only where its footprint reaches in further than a lane-centred car
+    clears (w / 2 - 0.9 m half width - 0.3 m margin = 0.55 m in a 3.5 m lane); its centre lane if none. A car astride
+    the line still closes both lanes (it does physically); a 0.15 m overhang or a spun car's bumpers do not.
+    GPU: `kernels/wreck_flow_emit.wgsl` (contacts + integrate emitWreck); it also fixes the JS packing an off-lane
+    wreck's lane hi 255 into the type bits (the host blocked every lane for it).
+  - `wreck_side_pass`: a wreck is a leader only for a car whose body it overlaps laterally (+ 0.3 m): a car that fits
+    past goes past (`kernels/wreck_flow_leaders.wgsl` MF_SIDE_PASS).
+  - `scene_lane_end`: a lane closed by an active, non-squeeze scene ahead on the edge (<= 250 m) is a lane end 5 m
+    before the scene, side toward the nearest open lane (left first) of the closure (blocks within 60 m): leader -2,
+    obs v2 44 / 45. Cars merge out early, and the existing courtesy pass makes the next lane let them in (zipper).
+    None when every lane is closed. (`MF_SCENE_END`)
+  - `single_lane_squeeze`: a scene closing every lane (any lane count) is squeezed past after
+    `full_squeeze_delay` x [1, 2.5] = 2-5 min (drivers use the shoulder / the other lane, police wave them through),
+    not 15 min; the delay from a hash of the edge and the opening step (both backends, no rng draw). Partial blocks keep
+    the JS schedule (they flow). A tow onto the shoulder is placed behind any wreck already there (1 m apart), never
+    onto it (GPU: TOW_SHOULDER a = the host's position, `kernels/wreck_flow_ops.wgsl`).
+  - `deadlock_policy`: the breaker also acts for policy cars after `deadlock_break` s standing (default now 30 s; JS
+    0 = off, built-in drivers 20 s); a policy car going first sees its conflict / yield blocker 8 m ahead (a body
+    blocker at its real gap, <= 3 m), so a pedal policy creeps through instead of holding at 3 m. GPU:
+    `kernels/wreck_flow_junction.wgsl` (its own stillness test `stuckDL`; `stuckJ`, also box_standstill's, keeps 20 s).
+- **Alternatives rejected:** capping the mask so a lane always stays open (a rule, not physics: the wreck's body would
+  still be there); straightening / pushing wrecks into their lane 30 s after the crash (a visible teleport on camera).
+  The squeeze still uses the JS instant tow to the shoulder (or haul-away where there is none); a gradual tow (a slow
+  slide with contacts, GPU integrate path) is the follow-up flag.
+- **Tests:** `bayenv-sim/tests/wreck_flow.rs` (new fixture world `road4`, a 4-lane one-way motorway):
+  lane-mask width (7 cases; 0.15 m overhang JS 0110 / core 0010, spun across lane 1 JS 0111 / core 0010); zipper past
+  a partial block (JS: 0 / 5 blocked-lane cars past, 51 s standstill; fix: 5 / 5, no standstill, no crash); side pass
+  (lane-2 cars past a wreck 0.15 m into their lane: JS 0 / 3, fix 3 / 3); 1-lane squeeze (JS 900 s, fix 163 s; the car
+  behind gets past within 7 min only with the fix). `bayenv-gpu/tests/wreck_flow.rs`: CPU vs GPU leaders on blocked
+  edges (snapshot + scenes transplanted, 3,000 commuters, every 30 s from 6 to 24 min): with the flags 0 mismatches in
+  93 / 189 / 497 rows on 2- / 3- / 4+-lane edges (scene lane ends 64 / 112 / 390); with them off 64 / 148 / 390 rows
+  differ; the GPU host's full-closure squeeze timing (full_squeeze_delay with the flag, min(block, 900 s) without).
+  `tests/junction_obstacle.rs` now transplants scenes too, skips leaders spawned / released in the compared step, and
+  runs with the wreck-flow model off (it tests junction perception).
+- **Stress test (not the realistic number):** `examples/wreck_flow.rs` (density driver + lane changes at lane ends +
+  junction yielding) disables about 38 % of the cars it spawns, about 6x the RL net's crash rate, so wrecks dominate
+  everything and arrival barely moves (CPU 30k at 50 min: arrived 4,209 before / 4,182 after; stopped > 5 min 1,809 /
+  1,925). The realistic measurement is the training agent's GPU A/B with its net at 100k, flags on vs off.
+- **On camera:** "A wreck closes the lanes it physically blocks; everyone else zips past, and on a one-lane street
+  police wave traffic through within minutes."
+
+## 52. Wrecks are towed off the lanes at walking pace (`gradual_tow`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** a squeeze (now after 2-5 min for full closures, entry 51) or a block end moves the wrecks off the lanes with
+  the JS `_moveOffLanes`: an instant jump onto the shoulder, or, where the shoulder is narrower than the car + 0.4 m
+  (most city streets: 1 m), the wreck vanishes. Both are visible teleports in filmed runs.
+- **Fix:** the wreck slides instead, kinematically, laterally at `TOW_SPEED` 0.5 m/s and turning toward the nearer
+  lane heading at `TOW_YAW` 0.1 rad/s (a lane in ~7 s; the shoulder from lane 2 of a motorway in ~21 s). Target: the
+  shoulder, lat -(hw + 0.3), as the JS; without shoulder room the kerb (its right side at the kerb line, -shoulder +
+  hw + 0.05), and it is hauled away `TOW_HAUL` 30 s after the tow started (the tow truck loads it). It stays a body
+  throughout: the next step's contacts separate it from anything it meets (a push, < 1 km/h, below the contact event
+  threshold), so it never ends inside another car; leaders see it in its current lanes, so traffic waits while it is
+  in the way. A wreck on a junction connector still jumps (rare). CPU: contacts.rs `advance_tows` (end of each step);
+  GPU: the host flags the wreck TOW / TOW_KERB (veh flags 32768 / 65536, op SET_FLAGS) and keeps the kerb tows' haul
+  time; `kernels/wreck_flow_tow.wgsl` moves it in the integrate kernel's crashed branch (after model_integrate).
+  Flag off (`SimOpts::js()` / `GpuOptions::js_model()`) = the JS jump.
+- **Alternatives:** a velocity-driven slide through the locked-wheel dynamics (friction stops a 0.5 m/s push within a
+  step; the tow would depend on the tyre model); an overlap check before each move (the GPU integrate kernel has no
+  lane lists bound; the contact pass already guarantees no lasting overlap).
+- **Tests:** `bayenv-sim/tests/wreck_flow.rs` `gradual_tow_slides_wrecks_off`: motorway, squeeze after 60 s: the JS
+  jumps 10.5 m in a step, the fix moves <= 0.025 m per step and is on the shoulder after 21 s; 1-lane residential road:
+  pushed to the kerb, hauled away 30.0 s after the squeeze (the JS: both wrecks vanish at once).
+  `bayenv-gpu/tests/wreck_flow.rs` `single_lane_squeeze_on_the_gpu`: TOW wrecks move <= 0.025 m per step, none jumps.
+- **On camera:** "Nothing teleports: a tow truck drags the wreck onto the shoulder at walking pace while traffic
+  creeps past."
+
+## 55. A stopped car that waits for me is not my junction obstacle (`junction_priority`, default on)
+
+- **Date:** 2026-11-22. (Numbered 55: 53 / 54 are taken in other worktrees.)
+- **Cause:** at 100k commuters with collisions off (zero crashes) the GPU still gridlocked: the L06 net 13,322 of
+  19,518 driving cars stopped > 5 min after 15 min; the density driver (examples/wreck_flow.rs) 9,072 of 18,209; the
+  env's built-in IDM drivers 6,681 of 23,106. Queue heads (the first stopped car whose leader is not a stopped car), density
+  driver at 15 min: 52 % of the stopped cars wait behind a head in a junction box with no leader whose own-ahead
+  input is the junction-conflict obstacle at ~0 m (conflict distance 0, the conflicting car stopped); 40 % behind a lane
+  end (mostly spill-back); the rest at signals / yields. L06's dump (training repo D20-L06.err): 8 of the 10 longest
+  queues have such a head. `junction_obs` (sim.js junctionObs; GPU jyield junctionInputs) reports the nearest car on a
+  conflicting movement; obs v2 / v3 (entry 45, `junction_obstacle`) put a stopped one into the own-ahead slot. Two cars
+  that each have the other ahead of them both stop for ever, and the deadlock breaker (entry 51) cannot see the pair
+  (no leader).
+- **Fix:** inputs 65..67 stay the nearest conflict (truthful). The junction obstacle (the own-ahead injection) leaves
+  out a stopped (driving, < 0.5 m/s) conflicting car that waits for me: I am nearer the conflict point than its front by
+  more than 0.5 m, or as near and the lower slot; when it is on the point, only if my front is past the point too and I
+  am the lower slot (obs.rs `junction_yields_to_me`; exactly one of a stopped pair goes). Fallback: the deadlock breaker's
+  wait chain follows a policy car with no leader to its junction-obstacle car, so loops the rule leaves (3+ cars) are
+  broken after `deadlock_break` s. GPU: `kernels/junction_priority.wgsl` (jyield, after model_jyield; `jobst` is now 4
+  words per slot, word 2 = the obstacle car + 1) and `kernels/junction_priority_dl.wgsl` (junction waitsJ).
+- **Alternatives:** changing inputs 65..67 too (they are what the nets learned; they stay true); a slot-order priority
+  for every pair (would let a car far from the point go first).
+- **Tests:** `bayenv-sim/tests/junction_flow.rs` (the rule; no geometry lets both of a stopped pair go);
+  `bayenv-gpu/tests/wreck_flow.rs` (CPU vs GPU own-ahead input of every car with a junction conflict ahead).
+- **Numbers:** see entry 56 (GPU 100k, collisions off, density driver, 15 / 30 / 60 min).
+
+## 56. A 07:00 start does not release every earlier trip at once (`skip_stale_departures`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** the population's departures start at 06:00; a run starting at 07:00 released every trip that departed
+  before the start in its first step (GPU host: 15,729 cars at 07:00:00 at 100k commuters, twice the busiest real
+  15 min; the CPU the same: 3,152 at 20k commuters), all onto their first edges at once.
+- **Fix:** trips departing more than `STALE_DEPART` (5 s) before the start are skipped (`Counters::stale_departures`;
+  their commuters stay unfinished: evals that report arrival / commuters should subtract them). CPU `Sim::spawn` on the
+  first step; GPU `set_population`. A pre-warm from 06:00 (an extra sim hour per eval) or seeding cars en route along
+  their routes (not built) are the alternatives that keep those commuters.
+- **Tests:** `bayenv-sim/tests/junction_flow.rs` (20k commuters: 3,152 skipped, 7 released in the first step; the
+  JS 3,159); `bayenv-gpu/tests/wreck_flow.rs` (the GPU skips them). The wreck tests keep the burst (their crashes).
+
+## 57. The car that waits for me is out of the conflict inputs too; a car held in the box stays inside its intersection (`junction_priority_inputs`, `control_past_stop`, default on)
+
+- **Date:** 2026-11-22
+- **Cause:** entry 55 alone changed nothing measurable (GPU 100k, collisions off, density driver: stopped > 5 min at
+  60 min 30,843 before / 30,769 with it). The drivers stop on the conflict inputs themselves: the density driver
+  treats a stopped conflicting car (65 < 1, 67 = 1) as an obstacle at 65 x 60 - 2 m, and L06 reads 65..67 too; leaving
+  the waiting car out of the own-ahead injection alone did not release the pair. Second: a car that crosses a signal's
+  stop line is "inside" that intersection's cluster (its other stop lines, e.g. a divided road's median line, are not
+  its control) for 15 s only (sim.js); a car held in the box longer then saw its own intersection's inner stop line,
+  red for it, 0-24 m ahead, and stopped for it (the in-box queue heads of the training agent's D20-L06 dump showed a
+  red / green stop line 0-24 m ahead).
+- **Fix:** `junction_priority_inputs`: with junction_priority, inputs 65..67 also leave out a stopped conflicting car
+  that waits for me (the rule of entry 55; exactly one of a stopped pair sees the other). `control_past_stop`: the
+  "inside" time refreshes while the car is in a junction box or slower than 2 m/s; the 15 s run once it moves on (CPU
+  extra.rs control_obs; GPU `kernels/control_inside.wgsl` in leaders controlObs). Both off in js / js_model.
+- **Tests:** `bayenv-sim/tests/junction_flow.rs`: two stopped cars on crossing connectors of a real junction (A 1 m,
+  B 4 m from the point): A's input-65 distance 1.0 m in the JS and with entry 55, none with the inputs flag; B keeps A
+  as its obstacle in all three; a car held in the box 20 s after a stop line: the JS forgets the cluster (-1), the fix
+  keeps it.
+
+## 58. Fixed 0.3 s pedal delay (`fast_reaction`, default on)
+
+- **Why:** a human-realistic reaction time is not required, and the trait delay (0.6 - 1.8 s, median 0.9 s, applied to
+  every pedal change) was the largest single source of rear-ends and signal / stop violations (entry 53; a 0.75 s
+  clamp: seed 3 crashed vehicles 604 -> 499, rear-ends 292 -> 123, signal violations 4601 -> 1848).
+- **Model:** with `fast_reaction` (SimOpts / GpuOptions, default on, SimOpts::js() / GpuOptions::js_model() off) every
+  driver's pedal delay is round(0.3 s / dt) ring steps (bayenv-sim FAST_REACTION_S, ModelFlags::pedal_fixed_steps in
+  alloc / set_reaction_time; GPU par delaySteps in sim.rs par_words). Steering keeps steer_delay (0.15 s). The
+  reaction-time trait is unchanged as an input (lane-change gap margins, the agent profile).
+- **Alternatives:** the trait delay (JS); a 0.75 s clamp (entry 53); a two-tier anticipated / surprise delay
+  (0.7 - 1.0 / 1.2 - 1.8 s: seed 3 crashed vehicles 615, rear-ends 181, not adopted).
+- **Tests:** physics / sample-based tests that measure against the trait delay run with the flag off (physics_fixes,
+  hill, pedals, junction_obstacle, wreck_flow, flag_effects, obs_v3_parity). No A/B run for 0.3 s itself.
+- **On camera:** "Our drivers react in three tenths of a second: superhuman, on purpose."
+
+## 59. Traffic-aware route choice at departure (`depart_reroute`, default on)
+
+- **Why:** routes are baked into the population at free-flow cost (entry on routing in the 2026-11-22 scale audit), so
+  new departures drive straight into existing jams; the live penalty map was used only for cars already stuck
+  (stopped > 90 s, once per 300 s). At 100k commuters (L08 policy, seed 777, 06:00, 3 h) only 53.5 % of the trips
+  that had time to finish (leg 0, depart + 1.5 x free-flow <= window end) arrived, falling from 90 % under 2 km to
+  21 % over 50 km; most failures were still driving, in jams.
+- **Diagnosis:** no edge is over capacity under the population routes (busiest 0.78, motorway p99 0.18), so a static
+  assignment (MSA / Frank-Wolfe with BPR delays) would not move routes. With collisions off the same run reached only
+  57.4 %: the jams are discharge failures (queue heads on freeways are cars stopped at a lane end that never merge),
+  not overload and not wrecks. Rerouting cannot fix a stuck head, but it keeps new trips out of the frozen queues.
+- **Model:** at departure (bayenv-sim Sim::spawn / Sim::depart_routes; GPU host enqueue_spawns / depart_routes), a
+  trip whose population route crosses an edge with a live traffic penalty (the existing reroute EMA, sampled every
+  60 s: penalty = len / max(0.5, v) - len / limit on edges below 0.7 x limit) is routed again from its first edge
+  with the penalties (A* weight 1.25, no avoid set). It takes the new route only when free-flow time + penalty is at
+  least DEPART_REROUTE_GAIN = 60 s lower than the rest of its route (the stuck-car margin). Queries of one spawn pass
+  run as one parallel router batch and are applied in order; the result is a pure function of the penalty map, so
+  runs stay deterministic. CPU: the route chosen at the first spawn attempt is kept until the trip spawns (like a GPU
+  queue entry). Counted in Counters::depart_reroutes. Needs `reroute`. Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** (b) periodic en-route rerouting of every car (more A*, and stuck cars cannot leave a queue
+  anyway); (c) iterative static assignment (no edge is congested in a BPR sense, see above); stochastic route
+  choice (spreads load but ignores where jams actually are).
+- **Numbers (GPU, L08, seed 777, 06:00, 3 h, fair metric, arrived / crashed):** 30k: off 83.9 % / 2.6 %, on 90.1 % /
+  2.3 %. 10k: off 96.9 % / 0.7 %, on 97.7 % / 0.7 %. 100k: off 53.5 % / 6.3 %, on 64.8 % / 7.4 % (+11.3 points; > 50 km trips unchanged at ~20 %). Wall time
+  +30-55 % (30k 1,922 -> 2,986 s; 100k 5,084 -> 6,584 s), from the A* queries.
+- **Tests:** junction_obstacle (a CPU / GPU scenario comparison) runs with the flag off.
+- **Policy:** the new route replaces the population route before the car starts, as the stuck reroute already does, so
+  route-relative inputs (guidance, traffic ahead) stay consistent; policies trained on static routes see more
+  surface-street driving, which a short fine-tune can cover.
+- **On camera:** "Before a car leaves, it checks live traffic, like Maps does, and skips the jams it can see."
+
+## 60. Commuters leave for a desired arrival time (`PopConfig::arrival_demand`, default on)
+
+- **Why:** the departure curve (16 x 15-min shares, 06:00-10:00) releases trips by clock time whatever their length,
+  so a 60 km commuter leaves at the same times as a 2 km one, and the work start is derived from the departure. Real
+  commuters choose when to arrive and leave earlier for longer trips.
+- **Model:** with `departures: Curve` and `arrival_demand` (PopConfig, default on; `PopConfig::js()` off for the
+  population oracle), the desired arrival is ARRIVE_LATEST (10:00) - min(ARRIVE_SPAN 3.5 h, Gamma(k 3, theta 35 min)):
+  left-skewed, mode 08:50, mean 08:15, sd 61 min, ~11 % before 07:00, ~6 % after 09:30, none after 10:00. Departure =
+  arrival - DEMAND_CONGESTION (1.3) x free-flow time - a buffer U(0, 10 min). work_start = the desired arrival (the
+  time-to-work-start input and the on-time metric use it). The draws come from a separate per-commuter stream
+  ("seed:id:arrive"); the main stream takes the same two draws as the curve, so homes, workplaces, routes, vehicles
+  and traits are identical with the flag off. GpuPopulation::generate_with takes a full PopConfig.
+- **Data:** the ACS "time leaving home" table (B08302) needs an API key from this machine, so the shape is a
+  documented reversed Gamma fitted by eye to the target (mode 08:45-09:00, long early tail, sharp drop after 09:30).
+  The congestion factor is L08's measured trip time / free-flow (p50 1.30 at 10k, 1.39 at 100k); a per-edge prior-run
+  time table is the refinement.
+- **Alternatives:** keep the curve and add a work start (no distance dependence); reversed log-normal or skew-normal
+  (similar shape, unbounded); per-edge expected times from a prior run (needs a data file per population size).
+- **Metrics:** run 04:30-11:30 (the earliest departures are ~04:35), ARRIVED % = outbound trips arrived / all
+  commuters with a route (no exclusions), ON-TIME % = arrived within +-10 min of the desired arrival.
+- **Numbers (GPU, L08, seed 777, 04:30-11:30, depart_reroute on; curve vs arrival demand):** 10k: ARRIVED 95.5 % vs
+  95.8 %, ON-TIME 87.6 % vs 82.1 % (arrivals p50 5 min early: the buffer), crashed 1.1 % vs 1.3 %, mean trip 17.8 vs
+  18.1 min. The first version (congestion 1.4, buffer 5-15 min, 05:30 start) left 1 % departing before the window and
+  41 % on time (too early); hence 1.3 / 0-10 min / 04:30. 30k: ARRIVED 85.8 % vs 86.3 %, ON-TIME 78.4 % vs 74.3 %,
+  crashed 3.6 % vs 4.5 %, mean trip 17.5 vs 18.8 min. 100k (arrival demand): ARRIVED 54.7 %, ON-TIME 46.2 %, crashed
+  9.2 %, mean trip 18.1 min (wall 4.6 h); curve: 59.9 % / 51.9 % / 8.6 % / 17.0 min. Arrival demand costs ~4 points
+  on time at 30k and ~5 points arrived and on time at 100k (the 0-10 min buffer meets more congestion than the 1.3
+  factor assumes; it packs departures closer to the 08:00-09:00 starts). It is kept for realism: a demand change made only
+  to raise the metric would be gaming it.
+- **Tests:** population_gen (JS oracle) uses `PopConfig::js()`; cpu_vs_gpu, flag_effects and junction_obstacle
+  (scenario tests calibrated on the 07:00 curve backlog) use the JS curve population on both backends.
+- **On camera:** "Nobody leaves at a random time: each driver knows when they need to be at work and leaves early
+  enough, so the long-distance commuters are on the road first."
+
+## 61. Bounded-detour system-optimal nudge at departure (`detour_eps`, default 0.05)
+
+- **Why:** the user's idea, after Google Research's field study ("Urban congestion relief experiments through
+  routing-app interventions", Nature Cities 2026). They targeted the most congested segments and nudged only the trips
+  that would cross them onto alternatives of similar time and road type. Under 2 % of trips were rerouted, and
+  citywide speeds still improved.
+- **Model:** this runs after depart_reroute (DECISIONS.md 59), in the same spawn pass on both backends (bayenv-sim
+  Sim::depart_routes, GPU host depart_routes).
+  - Jam edges: edges whose live EMA speed is below DETOUR_JAM_RATIO = 0.3 x the limit (`detour_jam`).
+  - A trip whose chosen route (population route, or its traffic-aware route) crosses a jam edge is routed again on
+    MARGINAL costs: free-flow + penalty x (1 + DETOUR_MARGINAL), where DETOUR_MARGINAL = 4 is the BPR power-4
+    derivative x dt/dx = 4 (t - t0). This uses one more parallel router batch.
+  - The trip takes the alternative only when all three hold:
+    - its own expected time (free-flow + penalty) is at most (1 + eps) x the chosen route's;
+    - it lowers the marginal cost by at least DEPART_REROUTE_GAIN = 60 s;
+    - its main road rank (the HIGHWAY_RANK carrying the most length, `detour_main_rank`) is the same.
+  - Counted in Counters::depart_nudges. Deterministic: a pure function of the penalty map, applied in order.
+    eps 0 = off (the depart_reroute choice). 0 in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** iterative system-optimal assignment (every edge is under capacity in a BPR sense, DECISIONS.md 59);
+  nudging every trip (not the study's design, and it moves the jams); a stochastic split between routes.
+- **Numbers (GPU, L08, seed 777, 04:30-11:30, arrival demand; arrived / on-time / crashed / mean trip of arrivals):**
+  - 30k, diverge_giveup off: eps 0 86.3 / 74.3 / 4.5 % / 18.8 min; eps 0.05 85.5 / 74.6 / 4.2 % / 18.5 min, with
+    6.8 % of trips nudged (2,044 of 29,996). Neutral within noise.
+  - 30k, eps 0.10: 86.5 / 74.8 / 4.0 % / 18.7 min (eps 0: 86.3 / 74.3 / 4.5 %).
+  - 100k with diverge_giveup on (entry 62), eps 0 -> 0.05: 58.0 / 48.1 / 9.5 % / 19.5 min -> 58.9 / 49.1 / 9.3 % / 19.4
+    min. 11.7 % of trips nudged (11,713 of 99,776).
+  - Decision: keep the default 0.05. It is neutral at 30k and slightly positive at 100k (+0.9 arrived, +1.0 on time).
+    eps 0.10 at 100k was not run (GPU time went to entry 63).
+  - The jams at density are discharge failures (box gridlock and lane ends, DECISIONS.md 62), not route overload, so
+    spreading demand has little to work on.
+- **On camera:** "Like the Google study: only drivers headed into a jam get offered a route at most 5 % slower that is
+  better for everyone."
+
+## 62. A car stuck at the wrong-lane end of a diverge misses its exit (`diverge_giveup`, default on)
+
+- **Why:** at 100k commuters most freeway queues were held by an L08 car stopped 1-17 m before a lane end, for
+  40-120 min.
+  - The leader-chain dump shows 5 of the 6 top freeway heads are at strict diverges where the car's lane continues
+    onto the OTHER branch: it is in the wrong lane for its exit and waits forever for a gap.
+  - The lane end is a route lane end, not missing pavement. The lane-end obstacle (leader -2) holds it at the gore.
+  - Real drivers who cannot get over take the other branch, and the navigation reroutes them.
+- **Model:** a navigation-level fallback only. It does not choose or force lanes and does not assist lane changes:
+  getting into the right lane stays a driving skill the policy must learn.
+  - Trigger: a driving car stopped > DIVERGE_GIVEUP_WAIT = 30 s, within DIVERGE_GIVEUP_DIST = 30 m of a lane end of
+    its route, where the route's next edge is a strict hop its lane does not map onto but another strict out-edge
+    takes it.
+  - It then gets a missed exit onto that edge while still standing:
+    - CPU (Sim::diverge_giveup, after integrate): a vs.missed entry, re-planned at once to [edge, took, path]
+      (needs replan_at_missed_event).
+    - GPU (kernels/model_integrate.wgsl MF_DIVERGE_GIVEUP): EV_MISSED via the current edge; the host's missed-exit
+      reroute SET_ROUTEs [edge, took, path] while the car still stands there.
+  - Checked again every 60 s of standing. f32 times on both backends. Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** a courtesy gap or an assisted merge (rejected by the user: lane choice is the AI's skill); a
+  fine-tune on lane-end scenes (no training tonight); dropping the lane-end obstacle (the car would drive on into the
+  other branch with its old route).
+- **Numbers (GPU, L08, seed 777, 100k, 04:30-11:30, arrival demand, depart_reroute on, eps 0):**
+  - off: ARRIVED 54.7 %, ON-TIME 46.2 %, crashed 9.2 %, mean trip 18.1 min.
+  - on: 58.0 % / 48.1 % / 9.5 % / 19.5 min (+3.3 points arrived), with 17,893 missed exits.
+- **Tests:** `bayenv-gpu/tests/diverge_giveup.rs` places a car stopped 10 m before a strict diverge in a lane that
+  leads onto the unplanned branch, on both backends.
+  - Off: no change.
+  - On: nothing at 20 s; by 40 s the CPU route is [e, took, ...] and the GPU has reported one EV_MISSED; the car is
+    still standing on e.
+- **On camera:** "Stuck in the wrong lane at an exit? Real drivers give up, take the next exit and let the GPS fix it.
+  Ours do too, instead of blocking the freeway for an hour."
+
+## 63. A car the deadlock breaker sends first does not see its partner in the junction inputs (`deadlock_inputs`, default on)
+
+- **Date:** 2026-11-25
+- **Why:** after entry 62, 34 % of the 42k non-arrivals at 100k (GPU, L08, 04:30-11:30) queued behind about 1,040
+  junction heads: stopped > 60 min, leader -3 (a junction yield), input 67 = 1 (the conflicting car stopped).
+  - 412 of 1,031 heads in the final snapshot had gap 8.0 m: the deadlock breaker (entry 51, deadlock_policy) had
+    chosen them to go first and moved their blocker to 8 m ahead.
+  - Their junction inputs still showed the partner they were told to pass: input 65 (conflict distance) < 3 m, 67 = 1,
+    and the junction obstacle (entry 45) in the own-ahead slot. L08 held (brake ~0.4, gas 0), the creep expired after
+    10 s, the breaker fired again, for ever.
+  - The breaker already removed that partner from yieldRequired (input 62, sim.js ctx.yieldRequired); the other
+    junction inputs disagreed with it. This is an obs consistency fix: what the AI decides is unchanged.
+- **Fix:** while a car's creep record is live (CPU Sim::creep_until > now, partner creep_ignore; GPU ctl 33 / 34
+  from jdlApply), a stopped (driving, < 0.5 m/s) partner counts as a car that waits for it (the entry 55 / 57 rule).
+  - It leaves the junction obstacle and, with junction_priority_inputs, inputs 65..67.
+  - A partner that starts moving or crashes is seen again.
+  - Needs junction_priority and deadlock_break > 0. CPU: obs.rs junction_obs. GPU: kernels/junction_priority.wgsl
+    MF_DL_IN (jyield).
+  - Off in SimOpts::js() / GpuOptions::js_model().
+- **Alternatives:** letting the breaker ignore the obs, i.e. forcing pedals (that changes what the AI decides);
+  a breaker that moves cars (a teleport); priority to the car already in the box (entries 55 / 57 already do this by
+  geometry; the remaining heads are loops the breaker detects).
+- **Tests:**
+  - `bayenv-sim/tests/junction_flow.rs` deadlock_inputs_hide_the_partner_a_creeping_car_passes: B waits for A, 4 m from
+    the point. B sees A; with a creep record past A, inputs 65..67 and the obstacle leave A out; with the flag off
+    they keep it.
+  - `bayenv-gpu/tests/deadlock_inputs.rs`: the same pair imported into the GPU, with ctl 33 / 34 written for B. B's
+    input 65 is 0.079 without the record and with the flag off, and 1.0 with the flag.
+- **Numbers (GPU, L08, seed 777, 100k, 04:30-11:30, arrival demand, diverge_giveup on, eps 0):**
+  - off (entry 62's run): ARRIVED 58.0 %, ON-TIME 48.1 %, crashed 9.5 %, mean trip 19.5 min.
+  - on: 64.8 % / 51.4 % / 11.0 % / 22.1 min (+6.8 points arrived).
+  - Junction heads (stopped > 30 min, input 67 = 1) fell from 264 to 52 at 08:00 and from 1,031 to 511 at the end.
+    Cars stopped > 5 min at 08:00 fell from 8.8k to 7.2k.
+  - Junction crashes rose from 6.0k to 7.2k. Before 08:00 they are about level (2.1k vs 2.2k); the extra crashes come
+    from the extra cars moving through the boxes later, and the share driving away at < 2 m/s is the same (43 %).
+  - Left over (final snapshot): 329 of the 511 heads' wait chains end at a creeping car whose blocker is a body at
+    <= 3 m (cars touching in the box): physical tangles that no priority rule can resolve.
+- **On camera:** "The referee had already waved the car through, but its eyes still showed the other car in the way.
+  Once we fixed what it sees, half the gridlocks dissolve on their own."
+
+## 64. Input version 5: GPS-style lane guidance (`ObsMode::V5`, opt in)
+- **Why:** at 100k with L08, about 5 % of the failures are freeway cars at the wrong-lane end of an exit, and 3.5 %
+  are surface lane ends. The v3 / v4 row shows the next maneuver (type, distance, a left / right hint) and the own
+  lane's end at <= 450 m, but not which lanes lead on. A three-lane move to an exit needs about 1 km of warning. A
+  human driver gets that from the navigation app's lane arrows.
+- **What:** `ObsMode::V5` (GPU) / `V4Encoder::new_v5` (CPU) / obs "v5" (Python) = the v4 row (1886) + 16 floats
+  (OBS5 = 1902). Code: `bayenv-sim/src/lane_guide.rs` (the definition), `bayenv-gpu/kernels/perceive4.wgsl`
+  laneGuideBlock.
+  - The route is walked from the car's lane (at most 48 hops, 2 km). Every lane of the current edge is followed by
+    lane keeping: strict hops shift, scaled hops scale, junctions use the lane's movement (a preferred one where the
+    sim would otherwise divert the car: multi-lane in-edge >= 80 m). The first hop where some lane stops leading on
+    is the decision point (a turn, an exit, a lane drop).
+  - Revealed gradually and only near it. need = signed lane changes to the nearest valid lane. Freeway (decision
+    in-edge limit >= 22 m/s): coarse "keep left / right" + distance from 2 km; the lane set from 500 + 400 m per lane
+    change. Surface: coarse from 300 m; lane set from 100 + 75 m per lane change.
+  - Block: coarse flag, keep left, keep right, distance / 2000, fine flag, my lane valid, need / 4, metres per
+    lane change / 1000, valid flags for my lane -3..+3, freeway flag.
+  - Information only. The sim never picks or forces a lane; before the reveal the block is zero and the AI picks
+    lanes freely.
+- **Alternatives:** a lane assist in the sim (ruled out: the AI must drive); showing the lane set at any distance
+  (it would turn every car into an early lane-changer, and real drivers do not know a turn 5 km away); a single
+  "target lane" input (hides that several lanes are fine, so every car would pile into one).
+- **Tests:** `bayenv-gpu/tests/obs_v5_parity.rs` (the v4 parity test at V5 width; the lane block must be exercised:
+  at 10k, ~8 % of rows get the coarse hint and ~2 % the lane set). Lane block max |CPU - GPU| = 2e-6.
+- **On camera:** "We gave the AI what your phone gives you: 'keep right, use the two right lanes', a kilometre
+  before the exit, and not a moment earlier."
+## 65. (was 53 on branch crash-forensics, 7548dda; cherry-picked onto fast-reaction-v4 2026-11-27) Crash forensics: side-lane neighbours past the edge end, ramp cars visible before their gore (`side_lookahead`, `ramp_merge_visible`, default on); `physics::brake_decel`
+
+- **Date:** 2026-11-22
+- **Question:** the training side's base heuristic teacher has ~600 crashed vehicles in 25 sim-min at 30k commuters
+  (07:00, dt 0.05): is that the environment? Three teacher redesigns only moved the crashes around.
+- **Method:** every car on the base teacher, a rolling 5 s per-step history per car (pose, edge / connector / lane,
+  speed, accel, commanded and applied pedals and steering, the teacher's inputs: leader id / gap / speed, side
+  neighbours, junction control / yield, lane end, guidance), dumped for both cars of every car-car contact. Seed 3,
+  07:00-07:25: 1271 crash events (988 car-car), 604 crashed vehicles, 422 scenes. The 988 car-car events are 576
+  pair incidents (contact-episode re-reports and chain pushes through queues stopped at 0 m gap). 30 incidents
+  sampled after t + 120 s (10 junction box, 10 off-connector non-rear-end, 10 queue rear-ends) and reconstructed.
+- **Breakdown (30):** reaction delay 10 (queue creep with the 1.0-1.5 s pedal delay, braking behind a braking
+  leader, stop-line overruns), junction-box geometry / perception 9 (adjacent boxes on short edges, converging
+  connectors from adjacent lanes, a stopped in-box body seen at 3 m: the known class, fixed elsewhere), converging
+  in-edges drawn overlapping before an added-lane merge 2, heavy-vehicle brake mismatch 2, side neighbours on the own
+  edge only 1, ramp car hidden until its gore 1, driver (the teacher brakes at most at its trait max_decel, ~4-6
+  m/s^2, and late at freeway speed) 5.
+- **side_lookahead:** obs v1 / v2 `neighbors` (and the teacher's lane-change gap check that reads them) looked for
+  side-lane cars on the own edge only (JS fillNeighbors). On short city edges a stopped car 10 m past the edge end in
+  the target lane was invisible (a 20 m/s lane change into it, 29 km/h); a car forced out of an ending lane merged in
+  front of a 27 m/s car still on the previous edge. Now a side lane with no car ahead on the own edge takes the first
+  car of its continuation on the next route edges (as the own-lane leader look-ahead: junction movement, mapLane, up
+  to 3 edges / leader_lookahead) or a zipper candidate of the node ahead entering the continuation before me (a ramp
+  car into lane 0 included); with no car behind, the frontmost car of the route's previous edge heading into the lane.
+  CPU: leaders.rs `side_ahead_next` / `side_behind_prev`, obs.rs `fill_neighbors`; GPU: kernels/model_sense.wgsl
+  MF_SIDE_LOOK (obs v2). obs v3 (body sectors) is unchanged.
+- **ramp_merge_visible:** the zipper gives the car closer to the merge node priority, but a ramp car was hidden from
+  the mainline until it passed its gore ("the ramp yields"). By distance it does not yield there, so it appeared as
+  leader 1-3 m ahead of a mainline car closing at 10 m/s (freeway sideswipes at the 7659 / 48948 merge). The ramp car
+  that goes first is now a leader candidate before its gore too. CPU: leaders.rs lead_base; GPU:
+  kernels/model_leaders.wgsl MF_RAMP_VISIBLE.
+- **physics::brake_decel(p, heavy_brakes):** with `heavy_brakes` the dynamics brake trucks / buses at 4.7 m/s^2,
+  VEHICLE_PARAMS keeps the JS 6.5, and a controller mapping a target deceleration to the pedal (the teacher's
+  pedalsFor) brakes them 28 % short. The helper returns what the dynamics apply; integrate uses it.
+- **Not changed (numbers for the coordinator):** the reaction delay. Same seed with every car's pedal delay clamped
+  to 0.75 s (steering unchanged; the teacher's trait reaction time unchanged): car-car rear-end events 292 -> 123
+  (-58 %), signal violations 4601 -> 1848, stop violations 1184 -> 328, crashed vehicles 604 -> 499 (-17 %), crash
+  events 1271 -> 1124. Seed 4 (with side_lookahead): rear-ends 305 -> 92 (-70 %), crashed vehicles 704 -> 473
+  (-33 %), signal violations 4725 -> 1823. A kinematic counterfactual on the recorded rear-ends (the striker's own
+  final brake command, applied 0.75 s after it was issued) avoids 107 of 196 rear-end incidents. A human's brake
+  reaction to an expected event is ~0.7-1.2 s and following is anticipatory; the population's 0.6-1.8 s applies to
+  every pedal change, also to a planned stop behind a car standing still. Whether to shorten it (or separate
+  anticipated from surprise braking) is a modelling decision for the coordinator.
+  Also not changed: contact-episode re-reports (entry 25; a bus pushing a wreck it hit logged 6 events, Δv summing to
+  57 km/h) and the converging-in-edge geometry (2 incidents in 25 min).
+- **Effect (seed 3, 25 min):** side_lookahead alone: crash events 1271 -> 1251, crashed vehicles 604 -> 590, car-car
+  rear-ends 292 -> 265: correct inputs, small in aggregate (seed 3 vs seed 4 base differ by 15 %). The bulk of the
+  crashes is the reaction delay and the junction-box class.
+- **Alternatives:** time-to-node priority for ramp merges (the ramp car that arrives later yields at the gore): a
+  larger change of the zipper; the side look-ahead through every in-edge of the previous node (ambiguous upstream:
+  the route's previous edge is where a car in my target lane comes from).
+- **Tests:** `bayenv-sim/tests/crash_forensics.rs`: merge-s1 ramp car 40 m before the node is the mainline car's
+  right-ahead neighbour (15.5 m, flag off: none); grid-s1 a car 12 m past the edge end / 10 m before its start is the
+  right-ahead / right-behind neighbour (flag off: none); merge-s1 the ramp car 10 m before its gore but closer to the
+  node is the mainline car's leader (flag off: hidden); `brake_decel` matches the dynamics. bayenv-gpu kernels.rs
+  patch test; obs parity (examples/obs_sweep, 5000 commuters, 3 / 6 min): inputs 12-19 equal on CPU and GPU with the
+  flags on; with GPU `side_lookahead=0` they differ in the rows the look-ahead fills.
+- **On camera:** "We recorded the last five seconds before every crash. A third of the rear-ends were cars that saw
+  the brake lights and pressed the brake in time; our drivers' feet just arrived a second and a half later."

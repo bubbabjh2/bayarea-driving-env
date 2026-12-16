@@ -15,7 +15,7 @@ const BUS: u8 = 3;
 
 fn sim_with(g: &Arc<World>, opts: SimOpts) -> Sim { sim_dt(g, opts, 0.05) }
 fn sim_dt(g: &Arc<World>, opts: SimOpts, dt: f64) -> Sim {
-    let opts = SimOpts { dt, start_time: 7.0 * 3600.0, fuel: false, ..opts };
+    let opts = SimOpts { dt, start_time: 7.0 * 3600.0, fuel: false, fast_reaction: false, ..opts };   // fast_reaction off: measured / sampled with the trait pedal delay
     Sim::new(g.clone(), Arc::new(Population::default()), opts, bayenv_sim::harness::router_for(g))
 }
 fn place(sim: &mut Sim, ty: u8, route: &[i32], s: f64, lane: i32, speed: f64) -> usize {

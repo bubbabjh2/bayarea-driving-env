@@ -1,5 +1,5 @@
 //! ms/step on the real world, test/gpu/bench.html protocol: scatter n (seed 11), constant gas 0.3, 100 warm-up
-//! steps, then `steps` steps in batches of 20.   cargo run --release -p bayenv-gpu --example bench -- ../data 10000,100000 400 [v2|v3|none] [batch] [--profile]
+//! steps, then `steps` steps in batches of 20.   cargo run --release -p bayenv-gpu --example bench -- ../data 10000,100000 400 [v2|v3|v4|none] [batch] [--profile]
 //! `--profile`: GPU timestamps per dispatch of the first step of each batch (GpuOptions.profile), per stage and kernel,
 //! plus the GPU time of the second step encoded normally (one pass); the timed ms/step then includes the profiling cost.
 use bayenv_gpu::{defines::ObsMode, sim::GpuOptions};
@@ -11,7 +11,7 @@ fn main() {
     let data = a.get(1).cloned().unwrap_or("../data".into());
     let sizes: Vec<usize> = a.get(2).map_or("10000,100000".into(), |s| s.clone()).split(',').map(|s| s.parse().unwrap()).collect();
     let steps: usize = a.get(3).map_or(400, |s| s.parse().unwrap());
-    let obs = match a.get(4).map(|s| s.as_str()) { Some("v3") => ObsMode::V3, Some("none") => ObsMode::None, _ => ObsMode::V2 };
+    let obs = match a.get(4).map(|s| s.as_str()) { Some("v3") => ObsMode::V3, Some("v4") => ObsMode::V4, Some("none") => ObsMode::None, _ => ObsMode::V2 };
     let batch: usize = a.get(5).map_or(20, |s| s.parse().unwrap());
     let t = Instant::now(); let world = Arc::new(bayenv_world::World::load(&data).unwrap()); println!("world load {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     for n in sizes {

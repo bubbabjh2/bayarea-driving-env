@@ -4,7 +4,10 @@
 //! backends whose edge / s / speed agree after the step, not on an edge where either backend spawned a car in the
 //! step (the spawn queue is not imported). Printed: every index over 1e-3 in more than 0.1 % of the rows, with counts
 //! and samples (SWEEP_SAMPLES=k for k samples per index).
-//!   cargo run --release -p bayenv-gpu --example obs_sweep -- <data> [n=10000] [v2|v3] [minutes=10,30,60]
+//!   cargo run --release -p bayenv-gpu --example obs_sweep -- <data> [n=10000] [v2|v3|v4] [minutes=10,30,60]
+//! v4: the CPU is driven with the v2 rows (the same policy); at each check the CPU encodes the v4 rows after the step
+//! (bayenv-sim obs_v4.rs V4Encoder, fresh per check) and the input-version-4 block 358..1885 is compared, with
+//! per-block maxima and how much of it is exercised (DECISIONS.md 52).
 use bayenv_gpu::{defines::ObsMode, sim::{GpuOptions, GpuPopulation, Snapshot}};
 use std::{collections::{HashMap, HashSet}, path::Path, sync::Arc};
 
@@ -54,6 +57,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let data = a.get(1).cloned().unwrap_or("../data".into());
     let n: usize = a.get(2).map_or(10000, |x| x.parse().unwrap());
+    let v4 = a.get(3).map_or(false, |x| x == "v4");
     let v3 = a.get(3).map_or(false, |x| x == "v3");
     let mins: Vec<f64> = a.get(4).map_or("10,30,60".into(), |x| x.clone()).split(',').map(|x| x.parse().unwrap()).collect();
     let nsamp: usize = std::env::var("SWEEP_SAMPLES").ok().and_then(|x| x.parse().ok()).unwrap_or(3);
@@ -74,13 +78,14 @@ fn main() {
         let h = cpu.sim.vs.high; cobs.clear(); cobs.resize(h * ow, 0.0);
         for i in 0..h { if cpu.sim.vs.state[i] == 1 { if v3 { e3.encode(&mut cpu.sim, i, &mut cobs[i * ow..(i + 1) * ow]) } else { e2.encode_v2(&mut cpu.sim, i, &mut cobs[i * ow..(i + 1) * ow]) } } }
     };
-    let cap = 16384;
-    let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: if v3 { ObsMode::V3 } else { ObsMode::V2 }, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+    let cap: usize = std::env::var("SWEEP_CAP").ok().and_then(|x| x.parse().ok()).unwrap_or(16384);
+    let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: if v4 { ObsMode::V4 } else if v3 { ObsMode::V3 } else { ObsMode::V2 }, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
     o.features.accidents = false;
     if let Ok(v) = std::env::var("SNAP_FLAGS") { for kv in v.split(',').filter(|x| !x.is_empty()) { let (k, b) = kv.split_once('=').unwrap_or((kv, "1")); o.set_flag(k, b != "0").unwrap(); } }
     let mut gpu = bayenv_gpu::env::create(w.clone(), o).unwrap();
     gpu.set_population(Arc::new(GpuPopulation::generate(&w, n, 777.0, true).unwrap()), true);
-    let mut gobs = vec![0f32; cap * ow];
+    let gw = if v4 { bayenv_sim::obs_v4::OBS4 } else { ow };
+    let mut gobs = vec![0f32; cap * gw];
     let mut t = 0usize;
     for &m in &mins {
         let target = (m * 60.0 / dt) as usize;
@@ -112,7 +117,9 @@ fn main() {
         step_cpu(&mut cpu, &mut cobs, &rows, &mut e2, &mut e3); t += 1;
         gpu.set_actions(&ga, 0); gpu.run_steps(1); let _ = gpu.take_records();
         gpu.read_obs_into(&mut gobs);
-        let st = gpu.read_state(); let vs = &cpu.sim.vs;
+        let st = gpu.read_state();
+        if v4 { v4_compare(&mut cpu, &gobs, &st, &snap, m, n); continue; }
+        let vs = &cpu.sim.vs;
         let sst = &snap.arrays["state"]; let ssp = &snap.arrays["spawnTime"];
         let fresh = |i: usize, sp: f32| i >= sst.len() || sst[i] == 0.0 || ssp[i] as f32 != sp;
         let mut new_edges = HashSet::new();
@@ -151,4 +158,53 @@ fn main() {
         println!("== {} {} commuters, t {m} min: {rows_n} rows compared", if v3 { "v3" } else { "v2" }, n);
         for k in 0..ow { if over[k] > 0 { let flag = if over[k] * 1000 > rows_n { "  ***" } else { "" }; println!("  input {k:3}: {:5} rows ({:.2} %){flag}", over[k], 100.0 * over[k] as f64 / rows_n as f64); if !flag.is_empty() { for s in &samples[&k] { println!("        {s}"); } } } }
     }
+}
+
+/// obs v4: encode the CPU's rows after the check step and compare the v4 block (358..1885) with the GPU's, for the
+/// driving cars present at the import whose edge / s / speed agree after the step (a car spawned in the step on either
+/// backend is in neither's import: rows within 150 m of one are skipped).
+fn v4_compare(cpu: &mut bayenv_sim::env::Env, gobs: &[f32], st: &bayenv_gpu::sim::SimState, snap: &Snapshot, m: f64, n: usize) {
+    use bayenv_sim::obs_v4::*;
+    let w = OBS4;
+    let slots = bayenv_sim::obs::driving_slots(&cpu.sim);
+    let mut enc = V4Encoder::new(&cpu.sim.g);
+    let mut c4 = vec![0f32; slots.len() * w];
+    let t0 = std::time::Instant::now();
+    enc.encode_batch(&mut cpu.sim, &slots, &mut c4);
+    let enc_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let vs = &cpu.sim.vs;
+    let sst = &snap.arrays["state"]; let ssp = &snap.arrays["spawnTime"];
+    let fresh = |i: usize, sp: f32| i >= sst.len() || sst[i] == 0.0 || ssp[i] as f32 != sp;
+    let mut fresh_pts: Vec<(f64, f64)> = Vec::new();
+    for i in 0..st.pose.len() / 4 { if st.u(i, 7) == 1 && fresh(i, st.f(i, 18)) { fresh_pts.push((st.pose[4 * i] as f64, st.pose[4 * i + 2] as f64)); } }
+    for i in 0..vs.high { if vs.state[i] == 1 && fresh(i, vs.spawn_time[i]) { fresh_pts.push((vs.x[i] as f64, vs.z[i] as f64)); } }
+    let near_fresh = |i: usize| fresh_pts.iter().any(|&(x, z)| (x - vs.x[i] as f64).hypot(z - vs.z[i] as f64) < 150.0);
+    // the traffic-ahead block looks 500 m along the route: a car spawned in the step that far away is on one backend only
+    let far_fresh = |i: usize| fresh_pts.iter().any(|&(x, z)| (x - vs.x[i] as f64).hypot(z - vs.z[i] as f64) < 550.0);
+    let mut ta_skipped = 0usize;
+    let blocks = [("junction", JN_OFF, TA_OFF), ("traffic", TA_OFF, GRID_OFF), ("grid", GRID_OFF, OBS4)];
+    let mut over = vec![0usize; w]; let mut mx = vec![0f32; w];
+    let (mut rows, mut cells, mut jn, mut jn_cars, mut jn_box, mut ta, mut clean) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut sample: Vec<String> = Vec::new();
+    for (r, &i) in slots.iter().enumerate() {
+        if st.u(i, 7) != 1 || fresh(i, vs.spawn_time[i]) || near_fresh(i) { continue; }
+        if !(st.u(i, 0) as i32 == vs.edge[i] && (st.f(i, 1) - vs.s[i]).abs() < 0.01 && (st.f(i, 2) - vs.speed[i]).abs() < 0.01) { continue; }
+        rows += 1;
+        let (c, g) = (&c4[r * w..(r + 1) * w], &gobs[i * w..(i + 1) * w]);
+        let mut ok = true;
+        let skip_ta = far_fresh(i); if skip_ta { ta_skipped += 1; }
+        for k in JN_OFF..w {
+            if skip_ta && (TA_OFF..GRID_OFF).contains(&k) { continue; } let e = (c[k] - g[k]).abs(); if !(e <= 1e-3) { over[k] += 1; ok = false; if sample.len() < 8 { sample.push(format!("slot {i} input {k}: cpu {} gpu {}", c[k], g[k])); } } if e > mx[k] { mx[k] = e; } }
+        if ok { clean += 1; }
+        cells += (0..GRID_CELLS).filter(|&k| c[GRID_OFF + k] > 0.0).count();
+        if c[JN_OFF] > 0.0 { jn += 1; if (0..4).any(|k| c[JN_OFF + 4 + 6 * k + 3] > 0.0) { jn_cars += 1; } if (0..4).any(|k| c[JN_OFF + 4 + 6 * k + 5] > 0.0) { jn_box += 1; } }
+        if (0..15).any(|k| c[TA_OFF + 4 * k] > 0.0) { ta += 1; }
+    }
+    println!("== v4 {n} commuters, t {m} min: {rows} rows compared ({} driving on the CPU, CPU v4 encode {enc_ms:.1} ms), rows with the v4 block within 1e-3: {clean} / {rows}", slots.len());
+    for (name, a, b) in blocks {
+        let worst = (a..b).max_by_key(|&k| over[k]).unwrap();
+        println!("  {name:8}: max |diff| {:.2e}, most rows over 1e-3 at one index: {} (input {worst}), indices with any: {}", (a..b).map(|k| mx[k]).fold(0f32, f32::max), over[worst], (a..b).filter(|&k| over[k] > 0).count());
+    }
+    println!("  exercised: {:.1} occupied grid cells per row, junction summary in {jn} rows ({jn_cars} with cars on a conflicting approach, {jn_box} with one in the box), traffic ahead in {ta} rows (traffic block not compared in {ta_skipped} rows: a car spawned in the step within 550 m)", cells as f64 / rows.max(1) as f64);
+    for s in &sample { println!("    {s}"); }
 }

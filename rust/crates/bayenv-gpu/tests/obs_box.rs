@@ -15,13 +15,13 @@ fn obs_v2_in_junction_boxes_matches_cpu() {
     let w = match bayenv_world::World::load(Path::new(&data)) { Ok(w) => Arc::new(w), Err(e) => { bayenv_world::oracle::skip("obs_box", &format!("world: {e}")); return } };
     let start = 7.0 * 3600.0; let dt = 0.05;
     let cap = 1024;
-    let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, ..Default::default() };
+    let mut o = GpuOptions { capacity: cap, start_time: start, seed: 777, obs: ObsMode::V2, refuel_budget_ms: f64::INFINITY, dt, skip_stale_departures: false, ..Default::default() };
     o.features.accidents = false;
     let mut gpu = match bayenv_gpu::env::create(w.clone(), o) { Ok(s) => s, Err(e) => { eprintln!("obs_box: no GPU ({e}): not run"); return } };
     gpu.set_population(Arc::new(GpuPopulation::generate(&w, N, 777.0, true).unwrap()), true);
     let sw = Arc::new(bayenv_sim::world::World::from_bayenv(&w));
     let pop = Arc::new(bayenv_sim::population::Population::generate_like_env(&sw, "real", N, 777.0, Some(Path::new(&data))).unwrap());
-    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.dt = dt; opts.seed = 777.0;
+    let mut opts = bayenv_sim::sim::SimOpts::default(); opts.skip_stale_departures = false; opts.dt = dt; opts.seed = 777.0;   // keep the start backlog: this test needs the sample (DECISIONS.md 56)
     let cfg = bayenv_sim::env::EnvConfig { opts, start_time: Some(start), static_obstacles: Vec::new(), scenario_obstacles: Vec::new(), obstacles: None };
     let mut cpu = bayenv_sim::env::Env::new(sw.clone(), pop, cfg, Box::new(|w| bayenv_sim::harness::router_for(&w)));
     let mut enc = bayenv_sim::obs_v2::V2Encoder::new(&sw);
